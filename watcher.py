@@ -32,7 +32,7 @@ def setup_logging(log_file=None, console=True, level=logging.INFO):
         )
         root_logger.addHandler(attach_account_mask(file_handler))
 
-    if console:
+    if console and sys.stdout is not None:
         stream_handler = logging.StreamHandler(sys.stdout)
         stream_handler.setFormatter(logging.Formatter(LOG_FORMAT, LOG_DATE_FORMAT))
         root_logger.addHandler(attach_account_mask(stream_handler))
@@ -40,6 +40,8 @@ def setup_logging(log_file=None, console=True, level=logging.INFO):
 
 
 def _print_result(result):
+    if sys.stdout is None:
+        return
     payload = result.get("payload") if result.get("status") == "dry_run" else None
     printable = {k: v for k, v in result.items() if k != "payload"}
     print(json.dumps(printable, indent=2, ensure_ascii=False))

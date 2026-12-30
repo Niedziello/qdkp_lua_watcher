@@ -7,6 +7,21 @@ Watches the World of Warcraft SavedVariables file `QDKP_V2.lua`, extracts new lo
 - Python 3.10+ (on Windows, Tkinter is included with the standard installer)
 - `pip install -r requirements.txt` (`lupa`, `python-dotenv`)
 
+## Releases (exe)
+
+Tagged versions are built automatically by GitHub Actions and published as a GitHub Release with a standalone `QDKP_lua_watcher.exe` attached (no Python installation needed on the target PC):
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+- Workflow: `.github/workflows/release.yml` — runs tests, builds the exe with PyInstaller (`QDKP_lua_watcher.spec`), smoke-tests it, then creates the release and uploads the exe.
+- Manual run: GitHub repo → **Actions** → **Build release exe** → *Run workflow* → enter the tag (e.g. `v1.0.0`).
+- Local build: `scripts\build_exe.bat` → creates `dist\QDKP_lua_watcher.exe` (same spec).
+
+The exe behaves exactly like `python watcher.py`: config, state and logs are stored in `%APPDATA%\QDKP_lua_watcher\`.
+
 ## Quick start (GUI)
 
 ```bat
@@ -21,6 +36,7 @@ Other scripts in `scripts\`:
 - `start_watcher_headless.bat` – run the watcher loop without GUI
 - `watcher_dry_run.bat` – print the payload without sending or changing state
 - `watcher_baseline.bat` – save the current file as baseline without sending
+- `build_exe.bat` – build `dist\QDKP_lua_watcher.exe` with PyInstaller
 
 1. **QDKP_V2.lua file** – click `Browse...` and select
    `...\WTF\Account\<account>\SavedVariables\QDKP_V2.lua`.
