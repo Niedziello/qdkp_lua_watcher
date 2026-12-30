@@ -55,11 +55,15 @@ jobs:
             log_file   = $log
           } | ConvertTo-Json | Set-Content -Path $cfg -Encoding UTF8
 
-          & ".\dist\QDKP_lua_watcher.exe" --baseline --config $cfg
-          if ($LASTEXITCODE -ne 0) { throw "exe exited with $LASTEXITCODE" }
+          # The exe is a windowed (GUI subsystem) app: PowerShell does not wait
+          # for it and does not set $LASTEXITCODE, so start it explicitly.
+          $proc = Start-Process -FilePath ".\dist\QDKP_lua_watcher.exe" `
+            -ArgumentList @("--baseline", "--config", $cfg) -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "exe exited with $($proc.ExitCode)" }
           if (!(Test-Path $state)) { throw "state file was not written by the exe" }
           $data = Get-Content $state -Raw | ConvertFrom-Json
           if ($data.seen_event_ids.Count -ne 3) { throw "unexpected loot extraction result" }
+          Write-Output "Smoke test OK: baseline with $($data.seen_event_ids.Count) loot wins"
 
       - name: Resolve release tag
         id: rel
