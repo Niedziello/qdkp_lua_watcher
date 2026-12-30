@@ -1,0 +1,7 @@
+@echo off
+cd /d "%~dp0"
+if exist ".venv\Scripts\python.exe" (
+    start "" ".venv\Scripts\pythonw.exe" watcher.py
+) else (
+    start "" pythonw watcher.py
+)
