@@ -1,4 +1,4 @@
-"""QDKP WoW Launcher - starts World of Warcraft and the QDKP Lua Watcher together.
+﻿"""QDKP WoW Launcher - starts World of Warcraft and the QDKP Lua Watcher together.
 
 The launcher asks for the WoW.exe path once, remembers it, derives the
 QDKP_V2.lua SavedVariables file from the WoW folder and starts the watcher
@@ -17,9 +17,10 @@ import tempfile
 import threading
 import time
 import tkinter as tk
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from tkinter import filedialog, messagebox
 
+from account_watcher import AccountWatcherGroup, account_from_lua_path
 from config import get_app_data_dir, get_config_path, load_config, save_config
 from core import WatcherCore
 from ui import QueueLogHandler
@@ -86,9 +87,11 @@ WATCHER_STATUS_COLOR = {
 @dataclass
 class LauncherConfig:
     wow_exe: str = ""
+    lua_source: str = ""
     lua_path: str = ""
     auto_start_watcher: bool = True
     stop_watcher_after_exit: bool = True
+    watch_all_accounts: bool = True
 
     def to_dict(self):
         return asdict(self)
@@ -117,7 +120,7 @@ def load_launcher_config(path=None):
         if key not in raw:
             continue
         value = raw[key]
-        if key in ("auto_start_watcher", "stop_watcher_after_exit"):
+        if key in ("auto_start_watcher", "stop_watcher_after_exit", "watch_all_accounts"):
             values[key] = bool(value)
         else:
             values[key] = str(value or "").strip()
@@ -259,49 +262,63 @@ def detect_wow_installations():
 
 
 def find_lua_files(wow_path):
-    """Find QDKP_V2.lua SavedVariables files inside a WoW installation."""
+    """Find QDKP_V2.lua files for a Wow.exe, WoW folder, WTF folder or .lua file."""
     if not wow_path:
         return []
     wow_path = wow_path.strip().strip('"')
     if not wow_path or not os.path.exists(wow_path):
         return []
+
     if os.path.isfile(wow_path):
+        if os.path.basename(wow_path).lower() == QDKP_SAVED_VARIABLES_FILE.lower():
+            return [os.path.abspath(wow_path)]
         base = os.path.dirname(os.path.abspath(wow_path))
     else:
         base = os.path.abspath(wow_path)
 
+    found = []
+    seen = set()
+
+    def add(paths):
+        for path in sorted(paths):
+            absolute = os.path.abspath(path)
+            key = os.path.normcase(absolute)
+            if key not in seen:
+                seen.add(key)
+                found.append(absolute)
+
+    name = os.path.basename(base).lower()
+    if name == "wtf":
+        add(
+            glob.glob(
+                os.path.join(
+                    base, "Account", "*", "SavedVariables", QDKP_SAVED_VARIABLES_FILE
+                )
+            )
+        )
+        return found
+    if name == "savedvariables":
+        add(glob.glob(os.path.join(base, QDKP_SAVED_VARIABLES_FILE)))
+        return found
+
     roots = [base]
     try:
-        for name in sorted(os.listdir(base)):
-            sub = os.path.join(base, name)
-            if name.startswith("_") and os.path.isdir(sub):
+        for entry in sorted(os.listdir(base)):
+            sub = os.path.join(base, entry)
+            if entry.startswith("_") and os.path.isdir(sub):
                 roots.append(sub)
     except OSError:
         pass
 
-    found = []
-    seen = set()
     for root in roots:
-        pattern = os.path.join(
-            root, "WTF", "Account", "*", "SavedVariables", QDKP_SAVED_VARIABLES_FILE
+        add(
+            glob.glob(
+                os.path.join(
+                    root, "WTF", "Account", "*", "SavedVariables", QDKP_SAVED_VARIABLES_FILE
+                )
+            )
         )
-        for match in sorted(glob.glob(pattern)):
-            key = os.path.normcase(os.path.abspath(match))
-            if key not in seen:
-                seen.add(key)
-                found.append(match)
     return found
-
-
-def account_from_lua_path(lua_path):
-    """Extract the account folder name from ...\\WTF\\Account\\<account>\\..."""
-    if not lua_path:
-        return ""
-    parts = os.path.normpath(lua_path).split(os.sep)
-    for index in range(len(parts) - 1):
-        if parts[index].lower() == "account" and parts[index + 1]:
-            return parts[index + 1]
-    return ""
 
 
 def app_dir():
@@ -551,15 +568,19 @@ def _entry(parent, textvariable):
         highlightthickness=1,
         highlightbackground=CARD_BORDER,
         highlightcolor=GOLD,
+        disabledbackground=FIELD_BG,
+        disabledforeground=MUTED,
         font=FONT_LABEL,
     )
 
 
-def _checkbox(parent, text, variable, bg=CARD):
+def _checkbox(parent, text, variable, bg=CARD, textvariable=None, command=None):
     return tk.Checkbutton(
         parent,
         text=text,
         variable=variable,
+        textvariable=textvariable,
+        command=command,
         bg=bg,
         fg=TEXT,
         activebackground=bg,
@@ -606,11 +627,18 @@ class LauncherApp:
 
         initial_lua = self.launcher_config.lua_path or self.watcher_config.lua_path
         if not initial_lua:
-            initial_lua = self._first_lua_for_wow(self.launcher_config.wow_exe)
+            initial_lua = self._first_lua_for_wow(
+                self.launcher_config.lua_source or self.launcher_config.wow_exe
+            )
 
         self.wow_path_var = tk.StringVar(value=self.launcher_config.wow_exe)
+        self.lua_source_var = tk.StringVar(value=self.launcher_config.lua_source)
         self.lua_path_var = tk.StringVar(value=initial_lua)
-        self.lua_hint_var = tk.StringVar(value="")
+        self.lua_summary_var = tk.StringVar(value="")
+        self.lua_paths_var = tk.StringVar(value="")
+        self.watch_all_var = tk.BooleanVar(value=self.launcher_config.watch_all_accounts)
+        self.watch_all_text_var = tk.StringVar(value="")
+        self._advanced_visible = False
         self.auto_start_var = tk.BooleanVar(value=self.launcher_config.auto_start_watcher)
         self.stop_after_exit_var = tk.BooleanVar(
             value=self.launcher_config.stop_watcher_after_exit
@@ -621,7 +649,7 @@ class LauncherApp:
 
         self._build_ui()
         self._attach_logging(self.watcher_config.log_file)
-        self._update_lua_hint()
+        self._apply_lua_mode()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(150, self._drain_log_queue)
@@ -632,8 +660,8 @@ class LauncherApp:
     def _build_ui(self):
         self.root.title("QDKP WoW Launcher")
         self.root.configure(bg=BG)
-        self.root.geometry("880x860")
-        self.root.minsize(820, 780)
+        self.root.geometry("880x890")
+        self.root.minsize(820, 830)
 
         main = tk.Frame(self.root, bg=BG)
         main.pack(fill="both", expand=True)
@@ -677,37 +705,112 @@ class LauncherApp:
         watcher_card.grid(row=1, column=0, sticky="ew", pady=(10, 0))
         watcher_body.columnconfigure(1, weight=1)
 
-        tk.Label(watcher_body, text="QDKP_V2.lua:", bg=CARD, fg=TEXT, font=FONT_LABEL).grid(
+        tk.Label(watcher_body, text="Accounts:", bg=CARD, fg=TEXT, font=FONT_LABEL).grid(
             row=0, column=0, sticky="w", padx=(0, 10), pady=4
         )
-        lua_entry = _entry(watcher_body, self.lua_path_var)
-        lua_entry.grid(row=0, column=1, sticky="ew", pady=4)
-        FancyButton(watcher_body, "Browse...", self._browse_lua, width=96).grid(
-            row=0, column=2, padx=(8, 0), pady=4
-        )
-        FancyButton(watcher_body, "Detect", self._detect_lua, width=96).grid(
-            row=0, column=3, padx=(8, 0), pady=4
-        )
-        tk.Label(
+        self.lua_summary_label = tk.Label(
             watcher_body,
-            textvariable=self.lua_hint_var,
+            textvariable=self.lua_summary_var,
+            bg=CARD,
+            fg=MUTED,
+            font=FONT_LABEL,
+            justify="left",
+            anchor="w",
+            wraplength=640,
+        )
+        self.lua_summary_label.grid(row=0, column=1, columnspan=3, sticky="w", pady=4)
+        self.lua_paths_label = tk.Label(
+            watcher_body,
+            textvariable=self.lua_paths_var,
             bg=CARD,
             fg=MUTED,
             font=FONT_HINT,
             justify="left",
+            anchor="w",
             wraplength=700,
-        ).grid(row=1, column=1, columnspan=3, sticky="w")
+        )
+        self.lua_paths_label.grid(
+            row=1, column=1, columnspan=3, sticky="w", pady=(0, 4)
+        )
+
+        self.watch_all_check = _checkbox(
+            watcher_body,
+            "",
+            self.watch_all_var,
+            textvariable=self.watch_all_text_var,
+            command=self._on_watch_all_toggled,
+        )
+        self.watch_all_check.grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
         _checkbox(
             watcher_body,
             "Start the watcher automatically when WoW launches",
             self.auto_start_var,
-        ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
         _checkbox(
             watcher_body,
             f"Stop the watcher {int(EXIT_GRACE_SECONDS)} s after WoW exits "
             "(gives the final SavedVariables write time to sync)",
             self.stop_after_exit_var,
-        ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ).grid(row=4, column=0, columnspan=4, sticky="w", pady=(4, 0))
+
+        self.advanced_button = FancyButton(
+            watcher_body,
+            "Advanced \u25be",
+            self._toggle_advanced,
+            width=124,
+            height=28,
+            bg=CARD,
+            fill=CARD,
+            fill_hover=BLUE,
+            fg=MUTED,
+            hover_fg=TEXT,
+            radius=8,
+            font=FONT_HINT,
+        )
+        self.advanced_button.grid(row=5, column=0, columnspan=4, sticky="w", pady=(8, 0))
+
+        self.advanced_frame = tk.Frame(watcher_body, bg=CARD)
+        self.advanced_frame.columnconfigure(1, weight=1)
+        tk.Label(
+            self.advanced_frame, text="WTF folder:", bg=CARD, fg=TEXT, font=FONT_LABEL
+        ).grid(row=0, column=0, sticky="w", padx=(0, 10), pady=4)
+        _entry(self.advanced_frame, self.lua_source_var).grid(
+            row=0, column=1, sticky="ew", pady=4
+        )
+        FancyButton(
+            self.advanced_frame, "Browse...", self._browse_wtf, width=96
+        ).grid(row=0, column=2, padx=(8, 0), pady=4)
+        FancyButton(
+            self.advanced_frame, "Clear", self._clear_wtf_source, width=70
+        ).grid(row=0, column=3, padx=(8, 0), pady=4)
+        tk.Label(
+            self.advanced_frame,
+            text=r"Optional. Point at ...\World of Warcraft\_retail_\WTF when the automatic detection fails.",
+            bg=CARD,
+            fg=MUTED,
+            font=FONT_HINT,
+        ).grid(row=1, column=1, columnspan=3, sticky="w")
+
+        tk.Label(
+            self.advanced_frame, text="Single lua file:", bg=CARD, fg=TEXT, font=FONT_LABEL
+        ).grid(row=2, column=0, sticky="w", padx=(0, 10), pady=4)
+        self.lua_entry = _entry(self.advanced_frame, self.lua_path_var)
+        self.lua_entry.grid(row=2, column=1, sticky="ew", pady=4)
+        self.lua_browse_button = FancyButton(
+            self.advanced_frame, "Browse...", self._browse_lua, width=96
+        )
+        self.lua_browse_button.grid(row=2, column=2, padx=(8, 0), pady=4)
+        self.lua_detect_button = FancyButton(
+            self.advanced_frame, "Detect", self._detect_lua, width=70
+        )
+        self.lua_detect_button.grid(row=2, column=3, padx=(8, 0), pady=4)
+        tk.Label(
+            self.advanced_frame,
+            text="Used only when 'Watch all accounts automatically' is unchecked.",
+            bg=CARD,
+            fg=MUTED,
+            font=FONT_HINT,
+        ).grid(row=3, column=1, columnspan=3, sticky="w")
 
         action_row = tk.Frame(content, bg=BG)
         action_row.grid(row=2, column=0, sticky="ew", pady=(14, 0))
@@ -857,42 +960,127 @@ class LauncherApp:
         return files[0] if files else ""
 
     def _lua_candidates(self):
-        wow_path = self.wow_path_var.get().strip().strip('"')
-        cached_path, cached_files = self._lua_cache
-        if cached_path == wow_path and cached_files:
+        """QDKP_V2.lua files to watch - the WTF override wins over Wow.exe detection."""
+        source = self.lua_source_var.get().strip().strip('"')
+        key = source or self.wow_path_var.get().strip().strip('"')
+        cached_key, cached_files = self._lua_cache
+        if cached_key == key and cached_files:
             return cached_files
-        files = find_lua_files(wow_path)
-        self._lua_cache = (wow_path, files)
+        files = find_lua_files(key)
+        self._lua_cache = (key, files)
         return files
 
-    def _update_lua_hint(self):
+    def _apply_lua_mode(self):
+        """Enable/disable the single-file widgets and refresh the summary."""
+        watch_all = bool(self.watch_all_var.get())
+        self.lua_entry.configure(state="disabled" if watch_all else "normal")
+        self.lua_browse_button.set_enabled(not watch_all)
+        self.lua_detect_button.set_enabled(not watch_all)
+        self._update_lua_summary()
+
+    def _on_watch_all_toggled(self):
+        self._apply_lua_mode()
+        self._save_launcher_config()
+
+    def _set_summary_color(self, color):
+        self.lua_summary_label.configure(fg=color)
+
+    def _update_watch_all_text(self, files):
+        text = "Watch all accounts automatically"
+        if len(files) > 1:
+            text += f" ({len(files)} QDKP_V2.lua files)"
+        self.watch_all_text_var.set(text)
+
+    def _update_lua_summary(self):
         files = self._lua_candidates()
-        current = self.lua_path_var.get().strip()
-        if not current:
-            if files:
-                self.lua_hint_var.set(
-                    "Click Detect to use the QDKP_V2.lua found in your WoW folder."
+        self._update_watch_all_text(files)
+        source = self.lua_source_var.get().strip()
+        has_hint = bool(source or self.wow_path_var.get().strip().strip('"'))
+        if not files:
+            self.lua_paths_var.set("")
+            if has_hint:
+                self.lua_summary_var.set(
+                    "No QDKP_V2.lua found - open Advanced and point at your WoW WTF folder."
+                )
+                self._set_summary_color(AMBER)
+            else:
+                self.lua_summary_var.set(
+                    "Select Wow.exe first - your accounts are then detected automatically."
+                )
+                self._set_summary_color(MUTED)
+            return
+
+        accounts = [
+            account_from_lua_path(path) or os.path.basename(path) for path in files
+        ]
+        if self.watch_all_var.get():
+            if len(files) > 1:
+                text = (
+                    f"{len(files)} accounts found: "
+                    + ", ".join(accounts)
+                    + " - all watched automatically."
                 )
             else:
-                self.lua_hint_var.set(
-                    "Select your WoW.exe first - the QDKP_V2.lua file is then detected automatically."
-                )
-            return
-        if not files:
-            self.lua_hint_var.set(
-                r"QDKP_V2.lua lives in ...\WTF\Account\<account>\SavedVariables\QDKP_V2.lua"
-            )
-        elif len(files) > 1:
-            self.lua_hint_var.set(
-                f"{len(files)} QDKP_V2.lua files found in this WoW folder - "
-                "click Detect to switch between accounts."
-            )
-        elif os.path.normcase(files[0]) == os.path.normcase(current):
-            self.lua_hint_var.set("QDKP_V2.lua detected from the WoW folder.")
+                text = f"Account {accounts[0]} found - watched automatically."
         else:
-            self.lua_hint_var.set(
-                "Using a QDKP_V2.lua that is not inside the selected WoW folder."
+            current = self.lua_path_var.get().strip()
+            chosen = (
+                account_from_lua_path(current) or os.path.basename(current)
+                if current
+                else accounts[0]
             )
+            text = f"Watching a single file: {chosen}"
+        self.lua_summary_var.set(text)
+        self._set_summary_color(GREEN)
+        self.lua_paths_var.set(
+            "\n".join(
+                f"{account}  \u00b7  {path}"
+                for account, path in zip(accounts, files)
+            )
+        )
+
+    def _toggle_advanced(self):
+        self._advanced_visible = not self._advanced_visible
+        if self._advanced_visible:
+            self.advanced_frame.grid(
+                row=6, column=0, columnspan=4, sticky="ew", pady=(6, 0)
+            )
+            self.advanced_button.set_text("Hide advanced \u25b4")
+            self.root.update_idletasks()
+            needed = self.root.winfo_reqheight()
+            if self.root.winfo_height() < needed:
+                self.root.geometry(f"{self.root.winfo_width()}x{needed}")
+        else:
+            self.advanced_frame.grid_remove()
+            self.advanced_button.set_text("Advanced \u25be")
+
+    def _browse_wtf(self):
+        current = self.lua_source_var.get().strip()
+        initialdir = (
+            current
+            if current and os.path.isdir(current)
+            else os.path.dirname(self.wow_path_var.get().strip())
+        )
+        if not initialdir or not os.path.isdir(initialdir):
+            initialdir = os.path.expanduser("~")
+        path = filedialog.askdirectory(
+            parent=self.root, title="Select the WoW WTF folder", initialdir=initialdir
+        )
+        if not path:
+            return
+        self.lua_source_var.set(path)
+        self._lua_cache = ("", [])
+        files = self._lua_candidates()
+        if files:
+            logger.info("Using WTF folder %s - found %d QDKP_V2.lua file(s).", path, len(files))
+        else:
+            logger.warning("No QDKP_V2.lua found under %s", path)
+        self._autofill_lua_from_wow()
+
+    def _clear_wtf_source(self):
+        self.lua_source_var.set("")
+        self._lua_cache = ("", [])
+        self._autofill_lua_from_wow()
 
     def _browse_wow(self):
         current = self.wow_path_var.get().strip()
@@ -934,8 +1122,13 @@ class LauncherApp:
         current = self.lua_path_var.get().strip()
         if files and (not current or not os.path.isfile(current)):
             self.lua_path_var.set(files[0])
+        if len(files) > 1:
+            logger.info(
+                "Detected %d QDKP_V2.lua files: %s", len(files), ", ".join(files)
+            )
+        elif files:
             logger.info("Detected QDKP_V2.lua: %s", files[0])
-        self._update_lua_hint()
+        self._update_lua_summary()
         self._save_launcher_config()
 
     def _browse_lua(self):
@@ -954,13 +1147,14 @@ class LauncherApp:
         if not path:
             return
         self.lua_path_var.set(path)
-        self._update_lua_hint()
+        self._update_lua_summary()
         self._save_launcher_config()
 
     def _detect_lua(self):
         files = self._lua_candidates()
         if not files:
-            self.lua_hint_var.set("No QDKP_V2.lua found under the selected WoW folder.")
+            self.lua_summary_var.set("No QDKP_V2.lua found - check the WTF folder in Advanced.")
+            self._set_summary_color(AMBER)
             return False
         current = self.lua_path_var.get().strip()
         index = -1
@@ -970,7 +1164,7 @@ class LauncherApp:
                 break
         chosen = files[(index + 1) % len(files)]
         self.lua_path_var.set(chosen)
-        self._update_lua_hint()
+        self._update_lua_summary()
         self._save_launcher_config()
         return True
 
@@ -979,9 +1173,11 @@ class LauncherApp:
     def _save_launcher_config(self):
         config = LauncherConfig(
             wow_exe=self.wow_path_var.get().strip().strip('"'),
+            lua_source=self.lua_source_var.get().strip().strip('"'),
             lua_path=self.lua_path_var.get().strip(),
             auto_start_watcher=bool(self.auto_start_var.get()),
             stop_watcher_after_exit=bool(self.stop_after_exit_var.get()),
+            watch_all_accounts=bool(self.watch_all_var.get()),
         )
         self.launcher_config = config
         try:
@@ -994,25 +1190,40 @@ class LauncherApp:
     def _watcher_running(self):
         return self.core is not None and self.core.is_running
 
+    def _watched_lua_paths(self):
+        if self.watch_all_var.get():
+            files = self._lua_candidates()
+            if files:
+                return files
+        lua_path = self.lua_path_var.get().strip()
+        return [lua_path] if lua_path else []
+
     def _start_watcher(self):
-        """Start the watcher loop. Returns a list of configuration errors."""
+        """Start the watcher loop(s). Returns a list of configuration errors."""
         if self._watcher_running():
             return []
 
         config = load_config(self.watcher_config_path)
-        changed = False
-        lua_path = self.lua_path_var.get().strip()
-        if lua_path and config.lua_path != lua_path:
-            config.lua_path = lua_path
-            changed = True
-        if not config.account:
-            account = account_from_lua_path(config.lua_path)
-            if account:
-                config.account = account
-                changed = True
+        paths = self._watched_lua_paths()
+        if not paths:
+            message = "Lua file path is required."
+            logger.warning("Watcher cannot start: %s", message)
+            return [message]
 
-        core = WatcherCore(config)
-        errors = core.validate_settings()
+        single = len(paths) == 1
+        changed = False
+        if single:
+            if config.lua_path != paths[0]:
+                config.lua_path = paths[0]
+                changed = True
+            if not config.account:
+                account = account_from_lua_path(paths[0])
+                if account:
+                    config.account = account
+                    changed = True
+
+        probe = config if single else replace(config, lua_path=paths[0])
+        errors = WatcherCore(probe).validate_settings()
         if errors:
             logger.warning("Watcher cannot start: %s", "; ".join(errors))
             return errors
@@ -1025,9 +1236,9 @@ class LauncherApp:
 
         self.watcher_config = config
         self._attach_logging(config.log_file)
-        self.core = core
+        self.core = AccountWatcherGroup(config, paths)
         self.watcher_details_var.set("")
-        core.start()
+        self.core.start()
         self._update_watcher_status()
         return []
 
@@ -1220,11 +1431,22 @@ class LauncherApp:
         core = self.core
         if core is not None and core.is_running:
             status = core.status
-            self.watcher_status_var.set(WATCHER_STATUS_TEXT.get(status, status))
+            members = core.member_statuses() if hasattr(core, "member_statuses") else []
+            label = WATCHER_STATUS_TEXT.get(status, status)
+            if len(members) > 1:
+                label += f" ({len(members)} accounts)"
+            self.watcher_status_var.set(label)
             self.watcher_light.set_color(
                 WATCHER_STATUS_COLOR.get(status, AMBER), pulse=status == "watching"
             )
             parts = []
+            if len(members) > 1:
+                parts.append(
+                    "   ".join(
+                        f"{account}: {WATCHER_STATUS_TEXT.get(member_status, member_status)}"
+                        for account, member_status in members
+                    )
+                )
             if core.last_file_change:
                 parts.append(f"Last file change: {core.last_file_change}")
             if core.last_sync:

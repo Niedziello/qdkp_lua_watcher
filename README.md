@@ -30,13 +30,18 @@ The exes behave exactly like `python watcher.py` / `python launcher.py`: config,
 A small desktop launcher that starts **World of Warcraft** and the **DKP Lua Watcher** with a single click.
 
 1. Point it at your `Wow.exe` (e.g. `...\World of Warcraft\_retail_\Wow.exe`) with **Browse...** or **Auto-detect** (registry + common install folders).
-2. The matching SavedVariables file (`...\WTF\Account\<account>\SavedVariables\QDKP_V2.lua`) is detected automatically (uses **Detect** to switch between accounts if there are several).
+2. All `QDKP_V2.lua` files under `...\WTF\Account\<account>\SavedVariables\` are discovered from that path and the **Accounts** line shows what was found (`2 accounts found: Altbank, NDZL - all watched automatically`). With **Watch all accounts automatically** (default on), every account is watched at the same time – whichever account you log in, its DKP is synced without changing any setting.
 3. Press **LAUNCH WOW** – the watcher starts first, then `Wow.exe`. The live status panel shows the game uptime and the watcher state (`Watching`, `Waiting for file...`, `Retrying send...`, `Error`), and the activity log streams the watcher log.
+
+No paths are shown by default. If the accounts cannot be found automatically, open **Advanced ▾** in the DKP Lua Watcher card:
+
+- **WTF folder** – point at `...\World of Warcraft\_retail_\WTF` (a `SavedVariables` folder or a `QDKP_V2.lua` file is accepted too). **Clear** returns to detection from `Wow.exe`.
+- **Single lua file** – used only when *Watch all accounts automatically* is unchecked; **Browse...** / **Detect** pick one file, and the launcher writes it into the watcher's `lua_path` (plus `account`, when empty).
 
 Behaviour of the launcher:
 
 - Uses the regular watcher settings (`config.json`): API URL, token, server and guild. If the watcher is not configured yet, the launcher tells you which settings are missing and offers **Watcher settings** (opens `QDKP_lua_watcher.exe` next to the launcher, or `watcher.py` when run from source).
-- The launcher fills the watcher's `lua_path` (and `account`, when empty) from the path you selected.
+- In watch-all mode one watcher runs per account: each account keeps its own state file (`watcher_<id>__<account>.json`) and sends its own `account` in the payload, so accounts never mix baselines, loot history or retry queues. The status panel lists each account (`NDZL: Watching   Altbank: Watching`).
 - `Start the watcher automatically when WoW launches` (default on) starts the watcher together with the game; **Start watcher** / **Stop watcher** control it manually.
 - `Stop the watcher 30 s after WoW exits` (default on) keeps the watcher alive briefly after the game closes, so the final SavedVariables write at logout is still synced.
 - Launcher settings are stored in `%APPDATA%\QDKP_lua_watcher\launcher.json` (`--config <path>` overrides it, `--watcher-config <path>` points to another watcher `config.json`).

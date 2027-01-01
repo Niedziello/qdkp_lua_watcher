@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import threading
 import time
@@ -168,7 +169,7 @@ def test_launcher_app_builds_and_autodetects_lua(tmp_path, monkeypatch, tk_root)
         app.wow_path_var.set(str(wow_exe))
         app._autofill_lua_from_wow()
         assert app.lua_path_var.get() == str(lua_files[0])
-        assert "detected" in app.lua_hint_var.get().lower()
+        assert "watched automatically" in app.lua_summary_var.get().lower()
     finally:
         _close_app(app, tk_root)
 
@@ -184,6 +185,8 @@ def test_launcher_detect_cycles_accounts(tmp_path, monkeypatch, tk_root):
         watcher_config_path=str(tmp_path / "config.json"),
     )
     try:
+        app.watch_all_var.set(False)
+        app._apply_lua_mode()
         app.wow_path_var.set(str(wow_exe))
         app.lua_path_var.set("")
         assert app._detect_lua() is True
@@ -191,12 +194,45 @@ def test_launcher_detect_cycles_accounts(tmp_path, monkeypatch, tk_root):
         assert app._detect_lua() is True
         second = app.lua_path_var.get()
         assert {first, second} == {str(path) for path in lua_files}
-        assert "click Detect" in app.lua_hint_var.get()
+        assert "single file" in app.lua_summary_var.get().lower()
     finally:
         _close_app(app, tk_root)
 
 
-def test_start_watcher_reports_missing_configuration(tmp_path, monkeypatch, tk_root):
+def test_launcher_watch_all_lists_every_account(tmp_path, monkeypatch, tk_root):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    import launcher
+
+    wow_exe, lua_files = _make_wow_tree(tmp_path, accounts=("Alt", "NDZL"))
+    app = launcher.LauncherApp(
+        tk_root,
+        launcher_config_path=str(tmp_path / "launcher.json"),
+        watcher_config_path=str(tmp_path / "config.json"),
+    )
+    try:
+        assert app.watch_all_var.get() is True
+        assert app.lua_entry.cget("state") == "disabled"
+
+        app.wow_path_var.set(str(wow_exe))
+        app._autofill_lua_from_wow()
+        summary = app.lua_summary_var.get()
+        assert "Alt" in summary and "NDZL" in summary
+        shown = app.lua_paths_var.get()
+        for path in lua_files:
+            assert str(path) in shown
+        assert "Alt  \u00b7  " in shown
+        assert "2 QDKP_V2.lua files" in app.watch_all_text_var.get()
+        assert app._watched_lua_paths() == [str(path) for path in lua_files]
+
+        app.watch_all_var.set(False)
+        app._apply_lua_mode()
+        assert app.lua_entry.cget("state") == "normal"
+        assert app._watched_lua_paths() == [app.lua_path_var.get()]
+    finally:
+        _close_app(app, tk_root)
+
+
+def test_lua_paths_are_hidden_by_default(tmp_path, monkeypatch, tk_root):
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     import launcher
 
@@ -206,6 +242,90 @@ def test_start_watcher_reports_missing_configuration(tmp_path, monkeypatch, tk_r
         watcher_config_path=str(tmp_path / "config.json"),
     )
     try:
+        assert app._advanced_visible is False
+        assert app.advanced_frame.winfo_manager() == ""
+
+        app._toggle_advanced()
+        assert app._advanced_visible is True
+        assert app.advanced_frame.winfo_manager() == "grid"
+
+        app._toggle_advanced()
+        assert app._advanced_visible is False
+        assert app.advanced_frame.winfo_manager() == ""
+    finally:
+        _close_app(app, tk_root)
+
+
+def test_wtf_folder_override_finds_accounts(tmp_path, monkeypatch, tk_root):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    import launcher
+
+    _wow_exe, lua_files = _make_wow_tree(tmp_path, accounts=("Alt", "NDZL"))
+    wtf = tmp_path / "_retail_" / "WTF"
+    app = launcher.LauncherApp(
+        tk_root,
+        launcher_config_path=str(tmp_path / "launcher.json"),
+        watcher_config_path=str(tmp_path / "config.json"),
+    )
+    try:
+        app.lua_source_var.set(str(wtf))
+        app._autofill_lua_from_wow()
+        assert app._lua_candidates() == [str(path) for path in lua_files]
+        assert "2 accounts found" in app.lua_summary_var.get()
+        assert app._watched_lua_paths() == [str(path) for path in lua_files]
+
+        app.lua_source_var.set(str(tmp_path / "nowhere"))
+        app._lua_cache = ("", [])
+        app._apply_lua_mode()
+        assert app._watched_lua_paths() == [app.lua_path_var.get()]
+        assert "no qdkp_v2.lua found" in app.lua_summary_var.get().lower()
+        assert app.lua_paths_var.get() == ""
+
+        app.lua_source_var.set(str(lua_files[0].parent))
+        app._lua_cache = ("", [])
+        assert app._lua_candidates() == [str(lua_files[0])]
+        assert app._lua_cache[0] == str(lua_files[0].parent)
+
+        app._clear_wtf_source()
+        assert app.lua_source_var.get() == ""
+        assert app._lua_candidates() == []
+    finally:
+        _close_app(app, tk_root)
+
+
+def test_find_lua_files_accepts_wtf_shapes(tmp_path):
+    import launcher
+
+    _wow_exe, lua_files = _make_wow_tree(tmp_path, accounts=("Alt", "NDZL"))
+    retail = tmp_path / "_retail_"
+
+    assert launcher.find_lua_files(str(retail / "WTF")) == [
+        str(path) for path in lua_files
+    ]
+    assert launcher.find_lua_files(str(retail / "WTF" / "Account" / "Alt" / "SavedVariables")) == [
+        str(lua_files[0])
+    ]
+    assert launcher.find_lua_files(str(lua_files[1])) == [str(lua_files[1])]
+    assert launcher.find_lua_files(str(retail)) == [str(path) for path in lua_files]
+
+
+def test_start_watcher_reports_missing_configuration(
+    tmp_path, monkeypatch, tk_root, sample_lua_path
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    import launcher
+
+    app = launcher.LauncherApp(
+        tk_root,
+        launcher_config_path=str(tmp_path / "launcher.json"),
+        watcher_config_path=str(tmp_path / "config.json"),
+    )
+    try:
+        app.watch_all_var.set(False)
+        app._apply_lua_mode()
+        assert app._start_watcher() == ["Lua file path is required."]
+
+        app.lua_path_var.set(str(sample_lua_path))
         errors = app._start_watcher()
         assert errors
         assert any("API URL" in error for error in errors)
@@ -271,3 +391,113 @@ def test_launch_starts_wow_and_watcher(tmp_path, monkeypatch, tk_root):
         assert app._watcher_running() is False
     finally:
         _close_app(app, tk_root)
+
+
+def test_launch_watches_every_account_file(tmp_path, monkeypatch, tk_root):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    import config as config_module
+    import launcher
+
+    wow_exe, lua_files = _make_wow_tree(tmp_path, accounts=("Alt", "NDZL"))
+    watcher_config = make_config(
+        tmp_path,
+        lua_path="",
+        account="",
+        api_url="http://127.0.0.1:9",
+        api_token="secret-token",
+        state_file=str(tmp_path / "state" / "watcher_host.json"),
+        log_file=str(tmp_path / "logs" / "watcher.log"),
+        debounce_seconds=0.05,
+        poll_interval_seconds=0.05,
+    )
+    watcher_config_path = tmp_path / "config.json"
+    config_module.save_config(watcher_config, str(watcher_config_path))
+
+    fake_proc = _FakeProc()
+    monkeypatch.setattr(launcher, "launch_wow", lambda exe: fake_proc)
+
+    app = launcher.LauncherApp(
+        tk_root,
+        launcher_config_path=str(tmp_path / "launcher.json"),
+        watcher_config_path=str(watcher_config_path),
+    )
+    try:
+        app.wow_path_var.set(str(wow_exe))
+        app._launch()
+
+        members = app.core.members
+        assert [core.config.account for _label, core in members] == ["Alt", "NDZL"]
+        assert [core.config.lua_path for _label, core in members] == [
+            str(path) for path in lua_files
+        ]
+        state_files = {core.config.state_file for _label, core in members}
+        assert len(state_files) == 2
+        assert all("__" in os.path.basename(path) for path in state_files)
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not all(
+            os.path.isfile(path) for path in state_files
+        ):
+            time.sleep(0.05)
+        assert all(os.path.isfile(path) for path in state_files)
+
+        app._poll()
+        assert "2 accounts" in app.watcher_status_var.get()
+        assert "Alt:" in app.watcher_details_var.get()
+        assert "NDZL:" in app.watcher_details_var.get()
+
+        app._stop_watcher()
+        assert app._watcher_running() is False
+    finally:
+        _close_app(app, tk_root)
+
+
+def test_account_group_aggregates_status(tmp_path, fake_api):
+    from account_watcher import AccountWatcherGroup
+    from core import WatcherCore
+
+    from conftest import SAMPLE_LUA
+
+    files = []
+    for account in ("Alt", "NDZL"):
+        saved = tmp_path / "WTF" / "Account" / account / "SavedVariables"
+        saved.mkdir(parents=True)
+        target = saved / "QDKP_V2.lua"
+        target.write_text(SAMPLE_LUA.read_text(encoding="utf-8"), encoding="utf-8")
+        files.append(str(target))
+
+    config = make_config(
+        tmp_path,
+        lua_path="",
+        account="",
+        state_file=str(tmp_path / "state" / "watcher_host.json"),
+        log_file=str(tmp_path / "watcher.log"),
+        debounce_seconds=0.05,
+        poll_interval_seconds=0.05,
+    )
+    group = AccountWatcherGroup(
+        config, files, core_factory=lambda cfg: WatcherCore(cfg, api_client=fake_api)
+    )
+
+    single = AccountWatcherGroup(
+        config, files[:1], core_factory=lambda cfg: WatcherCore(cfg, api_client=fake_api)
+    )
+    assert single.members[0][1].config.state_file == config.state_file
+    assert single.members[0][1].config.account == "Alt"
+
+    assert group.status == "idle"
+    assert [label for label, _core in group.members] == ["Alt", "NDZL"]
+
+    group.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and group.status != "watching":
+            time.sleep(0.05)
+        assert group.status == "watching"
+        assert group.is_running
+        assert not group.last_error
+        assert len({core.config.state_file for _l, core in group.members}) == 2
+    finally:
+        group.stop()
+    assert group.status == "idle"
+    assert group.is_running is False
