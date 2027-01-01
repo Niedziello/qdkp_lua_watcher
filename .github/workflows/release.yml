@@ -37,6 +37,9 @@ jobs:
       - name: Build exe
         run: pyinstaller --noconfirm --clean QDKP_lua_watcher.spec
 
+      - name: Build launcher exe
+        run: pyinstaller --noconfirm --clean QDKP_wow_launcher.spec
+
       - name: Smoke test exe
         shell: pwsh
         run: |
@@ -65,6 +68,15 @@ jobs:
           if ($data.seen_event_ids.Count -ne 3) { throw "unexpected loot extraction result" }
           Write-Output "Smoke test OK: baseline with $($data.seen_event_ids.Count) loot wins"
 
+      - name: Smoke test launcher exe
+        shell: pwsh
+        run: |
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP "launcher_appdata"
+          $proc = Start-Process -FilePath ".\dist\QDKP_wow_launcher.exe" `
+            -ArgumentList @("--self-check") -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "launcher exe exited with $($proc.ExitCode)" }
+          Write-Output "Launcher smoke test OK"
+
       - name: Resolve release tag
         id: rel
         shell: bash
@@ -81,6 +93,8 @@ jobs:
           tag_name: ${{ steps.rel.outputs.tag }}
           name: QDKP Lua Watcher ${{ steps.rel.outputs.tag }}
           generate_release_notes: true
-          files: dist/QDKP_lua_watcher.exe
+          files: |
+            dist/QDKP_lua_watcher.exe
+            dist/QDKP_wow_launcher.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

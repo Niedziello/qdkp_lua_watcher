@@ -9,18 +9,38 @@ Watches the World of Warcraft SavedVariables file `QDKP_V2.lua`, extracts new lo
 
 ## Releases (exe)
 
-Tagged versions are built automatically by GitHub Actions and published as a GitHub Release with a standalone `QDKP_lua_watcher.exe` attached (no Python installation needed on the target PC):
+Tagged versions are built automatically by GitHub Actions and published as a GitHub Release with two standalone exes attached (no Python installation needed on the target PC):
+
+- `QDKP_lua_watcher.exe` – the watcher GUI.
+- `QDKP_wow_launcher.exe` – one-click WoW launcher that starts the game and the watcher together (see below).
 
 ```powershell
 git tag v1.0.0
 git push origin v1.0.0
 ```
 
-- Workflow: `.github/workflows/release.yml` — runs tests, builds the exe with PyInstaller (`QDKP_lua_watcher.spec`), smoke-tests it, then creates the release and uploads the exe.
+- Workflow: `.github/workflows/release.yml` — runs tests, builds both exes with PyInstaller (`QDKP_lua_watcher.spec`, `QDKP_wow_launcher.spec`), smoke-tests them, then creates the release and uploads both exes.
 - Manual run: GitHub repo → **Actions** → **Build release exe** → *Run workflow* → enter the tag (e.g. `v1.0.0`).
-- Local build: `scripts\build_exe.bat` → creates `dist\QDKP_lua_watcher.exe` (same spec).
+- Local build: `scripts\build_exe.bat` → creates `dist\QDKP_lua_watcher.exe` and `dist\QDKP_wow_launcher.exe`.
 
-The exe behaves exactly like `python watcher.py`: config, state and logs are stored in `%APPDATA%\QDKP_lua_watcher\`.
+The exes behave exactly like `python watcher.py` / `python launcher.py`: config, state and logs are stored in `%APPDATA%\QDKP_lua_watcher\`.
+
+## WoW Launcher (`QDKP_wow_launcher.exe`)
+
+A small desktop launcher that starts **World of Warcraft** and the **DKP Lua Watcher** with a single click.
+
+1. Point it at your `Wow.exe` (e.g. `...\World of Warcraft\_retail_\Wow.exe`) with **Browse...** or **Auto-detect** (registry + common install folders).
+2. The matching SavedVariables file (`...\WTF\Account\<account>\SavedVariables\QDKP_V2.lua`) is detected automatically (uses **Detect** to switch between accounts if there are several).
+3. Press **LAUNCH WOW** – the watcher starts first, then `Wow.exe`. The live status panel shows the game uptime and the watcher state (`Watching`, `Waiting for file...`, `Retrying send...`, `Error`), and the activity log streams the watcher log.
+
+Behaviour of the launcher:
+
+- Uses the regular watcher settings (`config.json`): API URL, token, server and guild. If the watcher is not configured yet, the launcher tells you which settings are missing and offers **Watcher settings** (opens `QDKP_lua_watcher.exe` next to the launcher, or `watcher.py` when run from source).
+- The launcher fills the watcher's `lua_path` (and `account`, when empty) from the path you selected.
+- `Start the watcher automatically when WoW launches` (default on) starts the watcher together with the game; **Start watcher** / **Stop watcher** control it manually.
+- `Stop the watcher 30 s after WoW exits` (default on) keeps the watcher alive briefly after the game closes, so the final SavedVariables write at logout is still synced.
+- Launcher settings are stored in `%APPDATA%\QDKP_lua_watcher\launcher.json` (`--config <path>` overrides it, `--watcher-config <path>` points to another watcher `config.json`).
+- `QDKP_wow_launcher.exe --self-check` builds the window and exits – used by the release workflow as a smoke test.
 
 ## Quick start (GUI)
 
@@ -30,13 +50,23 @@ python watcher.py
 
 (Or double-click `run_watcher.bat`, or `scripts\start_watcher.bat`.)
 
+The WoW launcher can be started the same way:
+
+```bat
+python launcher.py
+```
+
+(Or double-click `run_launcher.bat`, or `scripts\start_launcher.bat`.)
+
 Other scripts in `scripts\`:
 
-- `start_watcher.bat` – launch the GUI (uses project `.venv` if present, else system Python)
+- `start_watcher.bat` – launch the watcher GUI (uses project `.venv` if present, else system Python)
+- `start_launcher.bat` – launch the WoW launcher GUI
 - `start_watcher_headless.bat` – run the watcher loop without GUI
 - `watcher_dry_run.bat` – print the payload without sending or changing state
 - `watcher_baseline.bat` – save the current file as baseline without sending
-- `build_exe.bat` – build `dist\QDKP_lua_watcher.exe` with PyInstaller
+- `build_exe.bat` – build both exes with PyInstaller (`dist\QDKP_lua_watcher.exe`, `dist\QDKP_wow_launcher.exe`)
+- `make_icon.py` – regenerate `assets\QDKP_wow_launcher.ico` (pure standard library)
 
 1. **QDKP_V2.lua file** – click `Browse...` and select
    `...\WTF\Account\<account>\SavedVariables\QDKP_V2.lua`.

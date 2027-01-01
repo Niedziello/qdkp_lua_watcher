@@ -12,11 +12,19 @@ echo Installing build dependencies...
 "%PYTHON%" -m pip install -r requirements.txt pyinstaller
 if errorlevel 1 exit /b 1
 
+echo Generating launcher icon...
+"%PYTHON%" scripts\make_icon.py
+if errorlevel 1 exit /b 1
+
 echo Building QDKP_lua_watcher.exe...
 "%PYTHON%" -m PyInstaller --noconfirm --clean QDKP_lua_watcher.spec
 if errorlevel 1 exit /b 1
 
+echo Building QDKP_wow_launcher.exe...
+"%PYTHON%" -m PyInstaller --noconfirm --clean QDKP_wow_launcher.spec
+if errorlevel 1 exit /b 1
+
 echo.
-echo Built: dist\QDKP_lua_watcher.exe
-dir /b dist\QDKP_lua_watcher.exe
+echo Built:
+dir /b dist\QDKP_lua_watcher.exe dist\QDKP_wow_launcher.exe
 endlocal
