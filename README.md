@@ -120,6 +120,7 @@ Configuration for headless mode comes from `config.json` and/or environment vari
 - **DKP spends (non-item)**: charge rows (type `2`/`4` with `amounts[2]` spent) **without** an item link — manual charges; the entry text (e.g. "Bo lamisz") is sent as the spend `reason`, so Discord can show what the DKP was spent for.
 - **DKP gains**: award rows (type `2`/`4` with `amounts[1]` DKP gained) — the entry text (e.g. "Iron Man Bonus") is sent as the gain `reason`, so Discord can show what the DKP was given for.
 - **DKP changes**: differences in `note[player] = {total, spent, hours}` vs the previous snapshot.
+- **No session running**: manual DKP edits made while no raid session is active are stored by the addon in the *General* session (`log["0"]`, no `_NAME`/`_TSTA`/`_KPR`). They are extracted too, with `raid_name: "General"`, no `raid_start_ts`, and the entry's creator as `master`. On the first run after upgrading from a version that skipped that session, its existing entries are marked as processed so old history is not posted.
 - New data is POSTed as one batch (`sync_id` idempotency). If sending fails, the batch is kept in the state outbox and retried; the state is only advanced after a `2xx` response.
 - First run with `BOOTSTRAP_MODE=skip` records the current file as a baseline and sends nothing (avoids spamming historical loot).
 

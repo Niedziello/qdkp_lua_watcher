@@ -146,6 +146,61 @@ def test_item_charge_rows_are_not_extracted_as_dkp_spends(sample_lua_path):
     assert all("Drwal" not in event_id for event_id in spend_ids)
 
 
+GENERAL_SESSION_LUA = (
+    '\nQDKP2_Data["Icecrown-Wyszczekani"]["log"]["0"] = {\n'
+    '  ["Drwal"] = {\n'
+    '    [1] = { 4, 1774803000.50, "Manual edit award", 0, { [1] = 5 }, nil, nil, 0, "Drwal" },\n'
+    '    [2] = { 4, 1774803100.50, "Lottery fee", 0, { [2] = 7 }, nil, nil, 0, "Drwal" },\n'
+    '  },\n'
+    '  ["Kajen"] = {\n'
+    '    [1] = { 4, 1774803200.50, "Both ways", 0, { [1] = 4, [2] = 2 }, nil, nil, 0, "Kajen" },\n'
+    '  },\n'
+    '}\n'
+)
+
+
+def test_general_session_edits_are_extracted_with_reason(sample_lua_path):
+    code = sample_lua_path.read_text(encoding="utf-8") + GENERAL_SESSION_LUA
+
+    data = extract_from_code(code, "Icecrown", "Wyszczekani")
+
+    gains = {
+        gain["event_id"]: gain
+        for gain in data["dkp_gains"]
+        if gain["event_id"].startswith("0|")
+    }
+    spends = {
+        spend["event_id"]: spend
+        for spend in data["dkp_spends"]
+        if spend["event_id"].startswith("0|")
+    }
+
+    assert set(gains) == {
+        "0|Drwal|1774803000.50|gain5",
+        "0|Kajen|1774803200.50|gain4",
+    }
+    assert set(spends) == {
+        "0|Drwal|1774803100.50|spend7",
+        "0|Kajen|1774803200.50|spend2",
+    }
+
+    gain = gains["0|Drwal|1774803000.50|gain5"]
+    assert gain["reason"] == "Manual edit award"
+    assert gain["session_key"] == "0"
+    assert gain["raid_name"] == "General"
+    assert gain["raid_start_ts"] is None
+    assert gain["master"] == "Drwal"
+    assert gain["dkp_gain"] == 5
+
+    spend = spends["0|Drwal|1774803100.50|spend7"]
+    assert spend["reason"] == "Lottery fee"
+    assert spend["dkp_spent"] == 7
+    assert spend["raid_name"] == "General"
+
+    assert gains["0|Kajen|1774803200.50|gain4"]["player_main"] == "Drwal"
+    assert spends["0|Kajen|1774803200.50|spend2"]["reason"] == "Both ways"
+
+
 def test_extract_sample_notes_alts_and_sync_fields(sample_lua_path):
     data = extract_file(str(sample_lua_path), "Icecrown", "Wyszczekani")
 

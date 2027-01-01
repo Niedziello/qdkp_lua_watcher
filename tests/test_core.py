@@ -29,6 +29,49 @@ NEW_SPEND_LUA = (
     'QDKP2_Data["Icecrown-Wyszczekani"]["log"]["32.Spelbreaker"]["Drwal"][6] = '
     '{ 2, 1774802970.25, "Late fee", 0, { [2] = 4 } }'
 )
+GENERAL_SESSION_EDIT_LUA = (
+    'QDKP2_Data["Icecrown-Wyszczekani"]["log"]["0"] = {\n'
+    '  ["Drwal"] = { [1] = { 4, 1774803000.50, "Manual edit", 0, { [1] = 5 }, nil, nil, 0, "Drwal" } },\n'
+    '  ["Armish"] = { [1] = { 4, 1774803100.50, "Lottery fee", 0, { [2] = 7 }, nil, nil, 0, "Armish" } },\n'
+    '}'
+)
+GENERAL_SESSION_LATER_EDIT_LUA = (
+    'QDKP2_Data["Icecrown-Wyszczekani"]["log"]["0"]["Armish"][2] = '
+    '{ 4, 1774803500.50, "Late manual edit", 0, { [1] = 9 }, nil, nil, 0, "Armish" }'
+)
+
+
+def test_general_session_entries_are_baselined_on_upgrade_then_sent(
+    core, fake_api, sample_lua_path
+):
+    assert core.run_once()["status"] == "baseline"
+
+    state = core.state_store.load()
+    state.pop("general_session_baselined", None)
+    core.state_store.save(state)
+
+    append_lua(sample_lua_path, GENERAL_SESSION_EDIT_LUA)
+    result = core.run_once()
+
+    assert result["status"] in ("sent", "no_change", "up_to_date")
+    assert fake_api.calls == []
+
+    migrated = core.state_store.load()
+    assert migrated["general_session_baselined"] is True
+    assert "0|Drwal|1774803000.50|gain5" in migrated["seen_gain_ids"]
+    assert "0|Armish|1774803100.50|spend7" in migrated["seen_spend_ids"]
+
+    append_lua(sample_lua_path, GENERAL_SESSION_LATER_EDIT_LUA)
+    result = core.run_once()
+
+    assert result["status"] == "sent"
+    assert len(fake_api.calls) == 1
+    payload = fake_api.calls[-1]
+    assert [gain["event_id"] for gain in payload["dkp_gains"]] == [
+        "0|Armish|1774803500.50|gain9"
+    ]
+    assert payload["dkp_gains"][0]["reason"] == "Late manual edit"
+    assert payload["dkp_gains"][0]["raid_name"] == "General"
 
 
 def test_spend_rows_are_baselined_and_new_spends_are_sent(

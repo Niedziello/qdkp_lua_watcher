@@ -7,7 +7,12 @@ import uuid
 from api_client import ApiClient, ApiClientError
 from file_watcher import file_signature, sha256_file, wait_for_stable
 from log_utils import mask_account_in_text
-from lua_extractor import LuaExtractionError, extract_file, file_mtime_iso
+from lua_extractor import (
+    GENERAL_SESSION_PREFIX,
+    LuaExtractionError,
+    extract_file,
+    file_mtime_iso,
+)
 from state_store import (
     StateStore,
     compute_dkp_updates,
@@ -187,9 +192,6 @@ class WatcherCore:
                 len(state["seen_gain_ids"]),
             )
             self.state_store.save(state)
-        new_gains = select_new_gains(
-            extracted.get("dkp_gains") or [], seen_gain_ids
-        )
         seen_spend_ids = state.get("seen_spend_ids")
         if seen_spend_ids is None and state.get("initialized"):
             seen_spend_ids = [
@@ -201,8 +203,16 @@ class WatcherCore:
                 len(state["seen_spend_ids"]),
             )
             self.state_store.save(state)
+        if state.get("initialized") and not state.get("general_session_baselined"):
+            # Older watcher versions ignored the addon's "General" session (no
+            # raid running): mark its existing entries as processed so history
+            # is not posted after the upgrade.
+            self._baseline_general_session(state, extracted)
+        new_gains = select_new_gains(
+            extracted.get("dkp_gains") or [], state.get("seen_gain_ids")
+        )
         new_spends = select_new_spends(
-            extracted.get("dkp_spends") or [], seen_spend_ids
+            extracted.get("dkp_spends") or [], state.get("seen_spend_ids")
         )
         dkp_updates = compute_dkp_updates(
             extracted["notes"],
@@ -347,6 +357,30 @@ class WatcherCore:
             "payload": payload,
         }
 
+    def _baseline_general_session(self, state, extracted):
+        gain_ids = [
+            gain["event_id"]
+            for gain in extracted.get("dkp_gains") or []
+            if str(gain.get("event_id") or "").startswith(GENERAL_SESSION_PREFIX)
+        ]
+        spend_ids = [
+            spend["event_id"]
+            for spend in extracted.get("dkp_spends") or []
+            if str(spend.get("event_id") or "").startswith(GENERAL_SESSION_PREFIX)
+        ]
+        state["seen_gain_ids"] = prune_seen_event_ids(
+            list(state.get("seen_gain_ids") or []) + gain_ids
+        )
+        state["seen_spend_ids"] = prune_seen_event_ids(
+            list(state.get("seen_spend_ids") or []) + spend_ids
+        )
+        state["general_session_baselined"] = True
+        self.state_store.save(state)
+        self.logger.info(
+            "Migrated watcher state: marked %d existing 'no session' DKP entr(ies) as already processed.",
+            len(gain_ids) + len(spend_ids),
+        )
+
     def _save_baseline(self, state, extracted, file_hash, mtime_ns):
         state["last_file_hash"] = file_hash
         state["last_mtime_ns"] = mtime_ns
@@ -364,6 +398,7 @@ class WatcherCore:
             list(state.get("seen_spend_ids") or [])
             + [spend["event_id"] for spend in extracted.get("dkp_spends") or []]
         )
+        state["general_session_baselined"] = True
         state["initialized"] = True
         self.state_store.save(state)
 

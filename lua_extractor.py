@@ -12,6 +12,13 @@ LOG_TYPE_UNUPLOADED = 4
 LOOT_CHARGE_TYPES = (LOG_TYPE_CONFIRMED, LOG_TYPE_UNUPLOADED)
 LOG_TYPE_BIDDING = 13
 
+# Entries made while no raid session is running land in QDKP2log["0"],
+# the addon's "General" session (it has no _NAME/_TSTA/_KPR metadata).
+GENERAL_SESSION_KEY = "0"
+GENERAL_SESSION_NAME = "General"
+GENERAL_SESSION_PREFIX = f"{GENERAL_SESSION_KEY}|"
+LOG_FIELD_CREATOR = 9
+
 _HITEM_ID_RE = re.compile(r"Hitem:(\d+)", re.IGNORECASE)
 _BARE_ITEM_ID_RE = re.compile(r"^item:(\d+)", re.IGNORECASE)
 _ITEM_NAME_RE = re.compile(r"\|h\[(.*?)\]\|h")
@@ -287,11 +294,36 @@ def _clean_reason(value):
     return text[:200]
 
 
-def _extract_session_gains(session_key, session, alts):
-    raid_name = str(_get(session, "_NAME"))
+def _session_meta(session_key, session):
+    name = _get(session, "_NAME")
+    if name is None and session_key == GENERAL_SESSION_KEY:
+        name = GENERAL_SESSION_NAME
+    raid_name = str(name) if name is not None else "Unknown"
     raid_start_ts = _as_float(_get(session, "_TSTA"))
     master = _get(session, "_KPR")
-    master = str(master) if master is not None else "Unknown"
+    master = str(master) if master is not None else None
+    return raid_name, raid_start_ts, master
+
+
+def _row_master(row, session_master):
+    if session_master:
+        return session_master
+    creator = _get(row, LOG_FIELD_CREATOR)
+    if creator is not None:
+        return str(creator)
+    return "Unknown"
+
+
+def _is_extractable_session(session_key, session):
+    if session_key == GENERAL_SESSION_KEY:
+        return True
+    if _get(session, "_TSTA") is None or _get(session, "_NAME") is None:
+        return False
+    return True
+
+
+def _extract_session_gains(session_key, session, alts):
+    raid_name, raid_start_ts, master = _session_meta(session_key, session)
 
     gains = []
     for player_name, tab in _iter_session_tabs(session):
@@ -303,11 +335,10 @@ def _extract_session_gains(session_key, session, alts):
             if log_type not in LOOT_CHARGE_TYPES:
                 continue
             amounts = _row_amounts(row)
-            spent = _as_int(amounts.get(2))
-            if spent is not None and spent > 0:
-                continue
             dkp_gain = _as_int(amounts.get(1))
             if dkp_gain is None or dkp_gain <= 0:
+                continue
+            if extract_item_info(_get(row, 3)) is not None:
                 continue
             ts = _as_float(_get(row, 2))
             if ts is None:
@@ -321,7 +352,7 @@ def _extract_session_gains(session_key, session, alts):
                     "session_key": session_key,
                     "raid_name": raid_name,
                     "raid_start_ts": raid_start_ts,
-                    "master": master,
+                    "master": _row_master(row, master),
                     "player": player_name,
                     "player_main": resolve_main(alts, player_name),
                     "dkp_gain": dkp_gain,
@@ -333,10 +364,7 @@ def _extract_session_gains(session_key, session, alts):
 
 
 def _extract_session_spends(session_key, session, alts):
-    raid_name = str(_get(session, "_NAME"))
-    raid_start_ts = _as_float(_get(session, "_TSTA"))
-    master = _get(session, "_KPR")
-    master = str(master) if master is not None else "Unknown"
+    raid_name, raid_start_ts, master = _session_meta(session_key, session)
 
     spends = []
     for player_name, tab in _iter_session_tabs(session):
@@ -366,7 +394,7 @@ def _extract_session_spends(session_key, session, alts):
                     "session_key": session_key,
                     "raid_name": raid_name,
                     "raid_start_ts": raid_start_ts,
-                    "master": master,
+                    "master": _row_master(row, master),
                     "player": player_name,
                     "player_main": resolve_main(alts, player_name),
                     "dkp_spent": dkp_spent,
@@ -386,12 +414,10 @@ def extract_dkp_spends(guild_data, alts):
         return []
     for session_key in session_keys:
         key = str(session_key)
-        if key == "0":
-            continue
         session = _get(logs, session_key)
         if session is None:
             continue
-        if _get(session, "_TSTA") is None or _get(session, "_NAME") is None:
+        if not _is_extractable_session(key, session):
             continue
         try:
             spends = _extract_session_spends(key, session, alts)
@@ -415,12 +441,10 @@ def extract_dkp_gains(guild_data, alts):
         return []
     for session_key in session_keys:
         key = str(session_key)
-        if key == "0":
-            continue
         session = _get(logs, session_key)
         if session is None:
             continue
-        if _get(session, "_TSTA") is None or _get(session, "_NAME") is None:
+        if not _is_extractable_session(key, session):
             continue
         try:
             gains = _extract_session_gains(key, session, alts)
@@ -444,7 +468,7 @@ def extract_loot_wins(guild_data, alts):
         return []
     for session_key in session_keys:
         key = str(session_key)
-        if key == "0":
+        if key == GENERAL_SESSION_KEY:
             continue
         session = _get(logs, session_key)
         if session is None:
