@@ -15,6 +15,7 @@ from state_store import (
     prune_seen_event_ids,
     select_new_gains,
     select_new_loot,
+    select_new_spends,
 )
 
 logger = logging.getLogger("qdkp_watcher.core")
@@ -189,13 +190,27 @@ class WatcherCore:
         new_gains = select_new_gains(
             extracted.get("dkp_gains") or [], seen_gain_ids
         )
+        seen_spend_ids = state.get("seen_spend_ids")
+        if seen_spend_ids is None and state.get("initialized"):
+            seen_spend_ids = [
+                spend["event_id"] for spend in extracted.get("dkp_spends") or []
+            ]
+            state["seen_spend_ids"] = prune_seen_event_ids(seen_spend_ids)
+            self.logger.info(
+                "Migrated watcher state: marked %d existing DKP spend(s) as already processed.",
+                len(state["seen_spend_ids"]),
+            )
+            self.state_store.save(state)
+        new_spends = select_new_spends(
+            extracted.get("dkp_spends") or [], seen_spend_ids
+        )
         dkp_updates = compute_dkp_updates(
             extracted["notes"],
             state.get("notes_snapshot"),
             extracted["alts"],
         )
 
-        if not new_loot and not dkp_updates and not new_gains:
+        if not new_loot and not dkp_updates and not new_gains and not new_spends:
             state["last_file_hash"] = file_hash
             state["last_mtime_ns"] = sig[0]
             state["notes_snapshot"] = extracted["notes"]
@@ -215,6 +230,7 @@ class WatcherCore:
             new_loot=new_loot,
             dkp_updates=dkp_updates,
             new_gains=new_gains,
+            new_spends=new_spends,
             sync_id=sync_id,
         )
         meta = {
@@ -224,6 +240,7 @@ class WatcherCore:
             "alts_snapshot": extracted["alts"],
             "new_event_ids": [win["event_id"] for win in new_loot],
             "new_gain_ids": [gain["event_id"] for gain in new_gains],
+            "new_spend_ids": [spend["event_id"] for spend in new_spends],
         }
         state["outbox"] = {
             "sync_id": sync_id,
@@ -235,10 +252,11 @@ class WatcherCore:
         self.state_store.save(state)
 
         self.logger.info(
-            "Sending batch: %d loot win(s), %d DKP update(s), %d DKP gain(s) (sync_id=%s)",
+            "Sending batch: %d loot win(s), %d DKP update(s), %d DKP gain(s), %d DKP spend(s) (sync_id=%s)",
             len(new_loot),
             len(dkp_updates),
             len(new_gains),
+            len(new_spends),
             sync_id,
         )
         result = self._send_outbox(state)
@@ -246,6 +264,7 @@ class WatcherCore:
             result["loot_wins"] = len(new_loot)
             result["dkp_updates"] = len(dkp_updates)
             result["dkp_gains"] = len(new_gains)
+            result["dkp_spends"] = len(new_spends)
         return result
 
     def retry_outbox(self):
@@ -294,6 +313,9 @@ class WatcherCore:
         new_gains = select_new_gains(
             extracted.get("dkp_gains") or [], state.get("seen_gain_ids")
         )
+        new_spends = select_new_spends(
+            extracted.get("dkp_spends") or [], state.get("seen_spend_ids")
+        )
         dkp_updates = compute_dkp_updates(
             extracted["notes"],
             state.get("notes_snapshot"),
@@ -306,19 +328,22 @@ class WatcherCore:
             new_loot=new_loot,
             dkp_updates=dkp_updates,
             new_gains=new_gains,
+            new_spends=new_spends,
             sync_id=str(uuid.uuid4()),
         )
         self.logger.info(
-            "Dry run: %d loot win(s), %d DKP update(s), %d DKP gain(s) would be sent (nothing sent, state unchanged).",
+            "Dry run: %d loot win(s), %d DKP update(s), %d DKP gain(s), %d DKP spend(s) would be sent (nothing sent, state unchanged).",
             len(new_loot),
             len(dkp_updates),
             len(new_gains),
+            len(new_spends),
         )
         return {
             "status": "dry_run",
             "loot_wins": len(new_loot),
             "dkp_updates": len(dkp_updates),
             "dkp_gains": len(new_gains),
+            "dkp_spends": len(new_spends),
             "payload": payload,
         }
 
@@ -335,6 +360,10 @@ class WatcherCore:
             list(state.get("seen_gain_ids") or [])
             + [gain["event_id"] for gain in extracted.get("dkp_gains") or []]
         )
+        state["seen_spend_ids"] = prune_seen_event_ids(
+            list(state.get("seen_spend_ids") or [])
+            + [spend["event_id"] for spend in extracted.get("dkp_spends") or []]
+        )
         state["initialized"] = True
         self.state_store.save(state)
 
@@ -347,6 +376,7 @@ class WatcherCore:
         dkp_updates,
         sync_id,
         new_gains=None,
+        new_spends=None,
     ):
         return {
             "schema_version": 1,
@@ -374,6 +404,7 @@ class WatcherCore:
             "loot_wins": new_loot,
             "dkp_updates": dkp_updates,
             "dkp_gains": new_gains or [],
+            "dkp_spends": new_spends or [],
         }
 
     def _send_outbox(self, state):
@@ -401,6 +432,10 @@ class WatcherCore:
             list(state.get("seen_gain_ids") or [])
             + list(meta.get("new_gain_ids") or [])
         )
+        state["seen_spend_ids"] = prune_seen_event_ids(
+            list(state.get("seen_spend_ids") or [])
+            + list(meta.get("new_spend_ids") or [])
+        )
         state["outbox"] = None
         state["initialized"] = True
         state["last_successful_sync"] = now_iso()
@@ -409,7 +444,7 @@ class WatcherCore:
         self.last_sync = state["last_successful_sync"]
         self.last_error = None
         self.logger.info(
-            "Sync accepted: sync_id=%s status=%s loot=%s dkp=%s gains=%s",
+            "Sync accepted: sync_id=%s status=%s loot=%s dkp=%s gains=%s spends=%s",
             outbox.get("sync_id"),
             (response or {}).get("status", "accepted")
             if isinstance(response, dict)
@@ -417,6 +452,7 @@ class WatcherCore:
             len(outbox["payload"].get("loot_wins") or []),
             len(outbox["payload"].get("dkp_updates") or []),
             len(outbox["payload"].get("dkp_gains") or []),
+            len(outbox["payload"].get("dkp_spends") or []),
         )
         return {
             "status": "sent",
@@ -425,6 +461,7 @@ class WatcherCore:
             "loot_wins": len(outbox["payload"].get("loot_wins") or []),
             "dkp_updates": len(outbox["payload"].get("dkp_updates") or []),
             "dkp_gains": len(outbox["payload"].get("dkp_gains") or []),
+            "dkp_spends": len(outbox["payload"].get("dkp_spends") or []),
         }
 
     def _mark_outbox_failed(self, state, outbox, error_message):

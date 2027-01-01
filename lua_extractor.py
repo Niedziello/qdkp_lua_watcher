@@ -332,6 +332,80 @@ def _extract_session_gains(session_key, session, alts):
     return gains
 
 
+def _extract_session_spends(session_key, session, alts):
+    raid_name = str(_get(session, "_NAME"))
+    raid_start_ts = _as_float(_get(session, "_TSTA"))
+    master = _get(session, "_KPR")
+    master = str(master) if master is not None else "Unknown"
+
+    spends = []
+    for player_name, tab in _iter_session_tabs(session):
+        for i in range(1, _table_len(tab) + 1):
+            row = _get(tab, i)
+            if row is None:
+                continue
+            log_type = _as_int(_get(row, 1))
+            if log_type not in LOOT_CHARGE_TYPES:
+                continue
+            amounts = _row_amounts(row)
+            dkp_spent = _as_int(amounts.get(2))
+            if dkp_spent is None or dkp_spent <= 0:
+                continue
+            action = _get(row, 3)
+            if extract_item_info(action) is not None:
+                continue
+            ts = _as_float(_get(row, 2))
+            if ts is None:
+                continue
+            event_id = (
+                f"{session_key}|{player_name}|{format_timestamp(ts)}|spend{dkp_spent}"
+            )
+            spends.append(
+                {
+                    "event_id": event_id,
+                    "session_key": session_key,
+                    "raid_name": raid_name,
+                    "raid_start_ts": raid_start_ts,
+                    "master": master,
+                    "player": player_name,
+                    "player_main": resolve_main(alts, player_name),
+                    "dkp_spent": dkp_spent,
+                    "reason": _clean_reason(action),
+                    "ts": ts,
+                }
+            )
+    return spends
+
+
+def extract_dkp_spends(guild_data, alts):
+    logs = _get(guild_data, "log") or {}
+    spends_by_event = {}
+    try:
+        session_keys = list(logs.keys())
+    except Exception:
+        return []
+    for session_key in session_keys:
+        key = str(session_key)
+        if key == "0":
+            continue
+        session = _get(logs, session_key)
+        if session is None:
+            continue
+        if _get(session, "_TSTA") is None or _get(session, "_NAME") is None:
+            continue
+        try:
+            spends = _extract_session_spends(key, session, alts)
+        except Exception as exc:
+            logger.debug("Skipping malformed session %s: %s", key, exc)
+            continue
+        for spend in spends:
+            spends_by_event.setdefault(spend["event_id"], spend)
+
+    result = list(spends_by_event.values())
+    result.sort(key=lambda spend: (spend.get("ts") or 0.0, spend.get("event_id") or ""))
+    return result
+
+
 def extract_dkp_gains(guild_data, alts):
     logs = _get(guild_data, "log") or {}
     gains_by_event = {}
@@ -404,6 +478,7 @@ def extract_from_code(lua_code, server, guild):
     alts = _extract_alts(guild_data)
     loot_wins = extract_loot_wins(guild_data, alts)
     dkp_gains = extract_dkp_gains(guild_data, alts)
+    dkp_spends = extract_dkp_spends(guild_data, alts)
 
     last_sync = _as_int(_get(globals_table, "QDKP2_DiscordLastSync"))
     last_sync_count = _as_int(_get(globals_table, "QDKP2_DiscordLastSyncCount"))
@@ -414,6 +489,7 @@ def extract_from_code(lua_code, server, guild):
         "alts": alts,
         "loot_wins": loot_wins,
         "dkp_gains": dkp_gains,
+        "dkp_spends": dkp_spends,
         "qdkp2_discord_last_sync": last_sync,
         "qdkp2_discord_last_sync_count": last_sync_count,
     }

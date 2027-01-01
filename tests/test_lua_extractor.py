@@ -120,6 +120,32 @@ def test_extract_dkp_gain_without_reason_omits_reason():
     assert gain["reason"] is None
 
 
+def test_extract_sample_dkp_spends_with_reason(sample_lua_path):
+    data = extract_file(str(sample_lua_path), "Icecrown", "Wyszczekani")
+
+    spends = data["dkp_spends"]
+    assert [spend["event_id"] for spend in spends] == [
+        "32.Spelbreaker|Lusiaa|1774802743.81|spend2"
+    ]
+
+    spend = spends[0]
+    assert spend["player"] == "Lusiaa"
+    assert spend["dkp_spent"] == 2
+    assert spend["reason"] == "2x(-1dkp) za wywalenie sie"
+    assert spend["ts"] == pytest.approx(1774802743.81)
+    assert spend["session_key"] == "32.Spelbreaker"
+    assert spend["raid_name"] == "The Ruby Sanctum (25)"
+    assert spend["master"] == "Spelbreaker"
+
+
+def test_item_charge_rows_are_not_extracted_as_dkp_spends(sample_lua_path):
+    data = extract_file(str(sample_lua_path), "Icecrown", "Wyszczekani")
+
+    spend_ids = [spend["event_id"] for spend in data["dkp_spends"]]
+    assert not any("|54580|" in event_id for event_id in spend_ids)
+    assert all("Drwal" not in event_id for event_id in spend_ids)
+
+
 def test_extract_sample_notes_alts_and_sync_fields(sample_lua_path):
     data = extract_file(str(sample_lua_path), "Icecrown", "Wyszczekani")
 

@@ -25,6 +25,64 @@ NEW_GAIN_LUA = (
     'QDKP2_Data["Icecrown-Wyszczekani"]["log"]["32.Spelbreaker"]["Drwal"][6] = '
     '{ 2, 1774802950.5, "Raid night bonus", 0, { [1] = 15 } }'
 )
+NEW_SPEND_LUA = (
+    'QDKP2_Data["Icecrown-Wyszczekani"]["log"]["32.Spelbreaker"]["Drwal"][6] = '
+    '{ 2, 1774802970.25, "Late fee", 0, { [2] = 4 } }'
+)
+
+
+def test_spend_rows_are_baselined_and_new_spends_are_sent(
+    core, fake_api, sample_lua_path
+):
+    assert core.run_once()["status"] == "baseline"
+
+    state = core.state_store.load()
+    assert state["seen_spend_ids"] == [
+        "32.Spelbreaker|Lusiaa|1774802743.81|spend2"
+    ]
+
+    append_lua(sample_lua_path, NEW_SPEND_LUA)
+    result = core.run_once()
+
+    assert result["status"] == "sent"
+    assert result["dkp_spends"] == 1
+    payload = fake_api.calls[0]
+    assert len(payload["dkp_spends"]) == 1
+    spend = payload["dkp_spends"][0]
+    assert spend["event_id"] == "32.Spelbreaker|Drwal|1774802970.25|spend4"
+    assert spend["player"] == "Drwal"
+    assert spend["dkp_spent"] == 4
+    assert spend["reason"] == "Late fee"
+    assert payload["loot_wins"] == []
+
+    state = core.state_store.load()
+    assert "32.Spelbreaker|Drwal|1774802970.25|spend4" in state["seen_spend_ids"]
+    assert state["outbox"] is None
+
+    assert core.run_once()["status"] == "no_change"
+    assert len(fake_api.calls) == 1
+
+
+def test_state_without_seen_spends_is_migrated_without_posting_history(
+    core, fake_api, sample_lua_path
+):
+    assert core.run_once()["status"] == "baseline"
+
+    state = core.state_store.load()
+    state.pop("seen_spend_ids", None)
+    core.state_store.save(state)
+
+    append_lua(sample_lua_path, NOTE_CHANGE_LUA)
+    result = core.run_once()
+
+    assert result["status"] == "sent"
+    payload = fake_api.calls[0]
+    assert payload["dkp_spends"] == []
+
+    migrated = core.state_store.load()
+    assert migrated["seen_spend_ids"] == [
+        "32.Spelbreaker|Lusiaa|1774802743.81|spend2"
+    ]
 
 
 def test_gain_rows_are_baselined_and_new_gains_are_sent(
