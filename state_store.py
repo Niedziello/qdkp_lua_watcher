@@ -43,6 +43,8 @@ class StateStore:
         state["watcher_id"] = self.watcher_id
         if not isinstance(state.get("seen_event_ids"), list):
             state["seen_event_ids"] = []
+        if "seen_gain_ids" in state and not isinstance(state.get("seen_gain_ids"), list):
+            state["seen_gain_ids"] = []
         if not isinstance(state.get("notes_snapshot"), dict):
             state["notes_snapshot"] = {}
         if not isinstance(state.get("alts_snapshot"), dict):
@@ -70,6 +72,11 @@ class StateStore:
 def select_new_loot(loot_wins, seen_event_ids):
     seen = set(seen_event_ids or [])
     return [win for win in (loot_wins or []) if win.get("event_id") not in seen]
+
+
+def select_new_gains(dkp_gains, seen_gain_ids):
+    seen = set(seen_gain_ids or [])
+    return [gain for gain in (dkp_gains or []) if gain.get("event_id") not in seen]
 
 
 def prune_seen_event_ids(seen_event_ids):

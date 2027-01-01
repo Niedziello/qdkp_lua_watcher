@@ -78,6 +78,48 @@ def test_extract_type4_unuploaded_charge_as_loot_win():
     assert win["charged_at"] == pytest.approx(1774802900.5)
 
 
+def test_extract_sample_dkp_gains_with_reason(sample_lua_path):
+    data = extract_file(str(sample_lua_path), "Icecrown", "Wyszczekani")
+
+    gains = data["dkp_gains"]
+    assert len(gains) == 2
+    assert [gain["event_id"] for gain in gains] == [
+        "32.Spelbreaker|Drwal|1774802461.79|gain12",
+        "32.Spelbreaker|Armish|1774802520.00|gain3",
+    ]
+
+    drwal = gains[0]
+    assert drwal["player"] == "Drwal"
+    assert drwal["player_main"] == "Drwal"
+    assert drwal["dkp_gain"] == 12
+    assert drwal["reason"] == "rs25nm"
+    assert drwal["raid_name"] == "The Ruby Sanctum (25)"
+    assert drwal["master"] == "Spelbreaker"
+    assert drwal["session_key"] == "32.Spelbreaker"
+    assert drwal["ts"] == pytest.approx(1774802461.79)
+
+    armish = gains[1]
+    assert armish["dkp_gain"] == 3
+    assert armish["reason"] == "Iron Man Bonus"
+    assert armish["ts"] == pytest.approx(1774802520.0)
+
+
+def test_extract_dkp_gain_without_reason_omits_reason():
+    fixture = Path(__file__).resolve().parent / "fixtures" / "qdkp_sample.lua"
+    code = fixture.read_text(encoding="utf-8")
+    code += (
+        '\nQDKP2_Data["Icecrown-Wyszczekani"]["log"]["32.Spelbreaker"]["Drwal"][6] = '
+        '{ 4, 1774802950.5, nil, 0, { [1] = 7 } }\n'
+    )
+
+    gains = extract_from_code(code, "Icecrown", "Wyszczekani")["dkp_gains"]
+    by_id = {gain["event_id"]: gain for gain in gains}
+
+    gain = by_id["32.Spelbreaker|Drwal|1774802950.50|gain7"]
+    assert gain["dkp_gain"] == 7
+    assert gain["reason"] is None
+
+
 def test_extract_sample_notes_alts_and_sync_fields(sample_lua_path):
     data = extract_file(str(sample_lua_path), "Icecrown", "Wyszczekani")
 

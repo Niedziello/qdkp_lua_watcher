@@ -81,6 +81,7 @@ Configuration for headless mode comes from `config.json` and/or environment vari
 
 - The file is polled by `mtime_ns`/size. On change the watcher waits for the file to stop changing, hashes it (SHA-256), parses it with `lupa`, and diffs against saved state (`state/watcher_<WATCHER_ID>.json`).
 - **Loot wins**: charge rows (log type `2` confirmed or type `4` unuploaded) with an item link and `amounts[2]` DKP spent, paired with the closest `Wins the bidding for …` row (type `13`). Manual DKP adjustments without an item link are ignored.
+- **DKP gains**: award rows (type `2`/`4` with `amounts[1]` DKP gained) — the entry text (e.g. "Iron Man Bonus") is sent as the gain `reason`, so Discord can show what the DKP was given for.
 - **DKP changes**: differences in `note[player] = {total, spent, hours}` vs the previous snapshot.
 - New data is POSTed as one batch (`sync_id` idempotency). If sending fails, the batch is kept in the state outbox and retried; the state is only advanced after a `2xx` response.
 - First run with `BOOTSTRAP_MODE=skip` records the current file as a baseline and sends nothing (avoids spamming historical loot).

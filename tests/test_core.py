@@ -21,6 +21,42 @@ NOTE_CHANGE_LUA = (
     'QDKP2_Data["Icecrown-Wyszczekani"]["note"]["Drwal"] = { 310, 175, 12.5 }\n'
     'QDKP2_Data["Icecrown-Wyszczekani"]["note"]["Kajen"] = { 25, 0, 2 }'
 )
+NEW_GAIN_LUA = (
+    'QDKP2_Data["Icecrown-Wyszczekani"]["log"]["32.Spelbreaker"]["Drwal"][6] = '
+    '{ 2, 1774802950.5, "Raid night bonus", 0, { [1] = 15 } }'
+)
+
+
+def test_gain_rows_are_baselined_and_new_gains_are_sent(
+    core, fake_api, sample_lua_path
+):
+    assert core.run_once()["status"] == "baseline"
+
+    state = core.state_store.load()
+    assert state["seen_gain_ids"] == [
+        "32.Spelbreaker|Drwal|1774802461.79|gain12",
+        "32.Spelbreaker|Armish|1774802520.00|gain3",
+    ]
+
+    append_lua(sample_lua_path, NEW_GAIN_LUA)
+    result = core.run_once()
+
+    assert result["status"] == "sent"
+    assert result["dkp_gains"] == 1
+    payload = fake_api.calls[0]
+    assert len(payload["dkp_gains"]) == 1
+    gain = payload["dkp_gains"][0]
+    assert gain["event_id"] == "32.Spelbreaker|Drwal|1774802950.50|gain15"
+    assert gain["player"] == "Drwal"
+    assert gain["dkp_gain"] == 15
+    assert gain["reason"] == "Raid night bonus"
+
+    state = core.state_store.load()
+    assert "32.Spelbreaker|Drwal|1774802950.50|gain15" in state["seen_gain_ids"]
+    assert state["outbox"] is None
+
+    assert core.run_once()["status"] == "no_change"
+    assert len(fake_api.calls) == 1
 
 
 def test_first_run_skip_mode_saves_baseline_without_sending(core, fake_api):
@@ -98,6 +134,29 @@ def test_change_sends_only_new_data_and_updates_state(
 
     assert core.run_once()["status"] == "no_change"
     assert len(fake_api.calls) == 1
+
+
+def test_state_without_seen_gains_is_migrated_without_posting_history(
+    core, fake_api, sample_lua_path
+):
+    assert core.run_once()["status"] == "baseline"
+
+    state = core.state_store.load()
+    state.pop("seen_gain_ids", None)
+    core.state_store.save(state)
+
+    append_lua(sample_lua_path, NOTE_CHANGE_LUA)
+    result = core.run_once()
+
+    assert result["status"] == "sent"
+    payload = fake_api.calls[0]
+    assert payload["dkp_gains"] == []
+
+    migrated = core.state_store.load()
+    assert migrated["seen_gain_ids"] == [
+        "32.Spelbreaker|Drwal|1774802461.79|gain12",
+        "32.Spelbreaker|Armish|1774802520.00|gain3",
+    ]
 
 
 def test_comment_only_change_does_not_resend(

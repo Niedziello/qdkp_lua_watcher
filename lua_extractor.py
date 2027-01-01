@@ -278,6 +278,89 @@ def _extract_session_loot(session_key, session, alts):
     return loot_wins
 
 
+def _clean_reason(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in ("none", "nil"):
+        return None
+    return text[:200]
+
+
+def _extract_session_gains(session_key, session, alts):
+    raid_name = str(_get(session, "_NAME"))
+    raid_start_ts = _as_float(_get(session, "_TSTA"))
+    master = _get(session, "_KPR")
+    master = str(master) if master is not None else "Unknown"
+
+    gains = []
+    for player_name, tab in _iter_session_tabs(session):
+        for i in range(1, _table_len(tab) + 1):
+            row = _get(tab, i)
+            if row is None:
+                continue
+            log_type = _as_int(_get(row, 1))
+            if log_type not in LOOT_CHARGE_TYPES:
+                continue
+            amounts = _row_amounts(row)
+            spent = _as_int(amounts.get(2))
+            if spent is not None and spent > 0:
+                continue
+            dkp_gain = _as_int(amounts.get(1))
+            if dkp_gain is None or dkp_gain <= 0:
+                continue
+            ts = _as_float(_get(row, 2))
+            if ts is None:
+                continue
+            event_id = (
+                f"{session_key}|{player_name}|{format_timestamp(ts)}|gain{dkp_gain}"
+            )
+            gains.append(
+                {
+                    "event_id": event_id,
+                    "session_key": session_key,
+                    "raid_name": raid_name,
+                    "raid_start_ts": raid_start_ts,
+                    "master": master,
+                    "player": player_name,
+                    "player_main": resolve_main(alts, player_name),
+                    "dkp_gain": dkp_gain,
+                    "reason": _clean_reason(_get(row, 3)),
+                    "ts": ts,
+                }
+            )
+    return gains
+
+
+def extract_dkp_gains(guild_data, alts):
+    logs = _get(guild_data, "log") or {}
+    gains_by_event = {}
+    try:
+        session_keys = list(logs.keys())
+    except Exception:
+        return []
+    for session_key in session_keys:
+        key = str(session_key)
+        if key == "0":
+            continue
+        session = _get(logs, session_key)
+        if session is None:
+            continue
+        if _get(session, "_TSTA") is None or _get(session, "_NAME") is None:
+            continue
+        try:
+            gains = _extract_session_gains(key, session, alts)
+        except Exception as exc:
+            logger.debug("Skipping malformed session %s: %s", key, exc)
+            continue
+        for gain in gains:
+            gains_by_event.setdefault(gain["event_id"], gain)
+
+    result = list(gains_by_event.values())
+    result.sort(key=lambda gain: (gain.get("ts") or 0.0, gain.get("event_id") or ""))
+    return result
+
+
 def extract_loot_wins(guild_data, alts):
     logs = _get(guild_data, "log") or {}
     loot_by_event = {}
@@ -320,6 +403,7 @@ def extract_from_code(lua_code, server, guild):
     notes = _extract_notes(guild_data)
     alts = _extract_alts(guild_data)
     loot_wins = extract_loot_wins(guild_data, alts)
+    dkp_gains = extract_dkp_gains(guild_data, alts)
 
     last_sync = _as_int(_get(globals_table, "QDKP2_DiscordLastSync"))
     last_sync_count = _as_int(_get(globals_table, "QDKP2_DiscordLastSyncCount"))
@@ -329,6 +413,7 @@ def extract_from_code(lua_code, server, guild):
         "notes": notes,
         "alts": alts,
         "loot_wins": loot_wins,
+        "dkp_gains": dkp_gains,
         "qdkp2_discord_last_sync": last_sync,
         "qdkp2_discord_last_sync_count": last_sync_count,
     }

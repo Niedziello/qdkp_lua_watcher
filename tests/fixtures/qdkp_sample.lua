@@ -43,6 +43,7 @@ QDKP2_Data = {
 				["Armish"] = {
 					[1] = { 2, 1774802495.12, "|cffa335ee|Hitem:54577:0:0:0:0:0:0:0:80|h[Returning Footfalls]|h|r", 0, { [2] = 1 } },
 					[2] = { 13, 1774802493.1, "Wins the bidding for |cffa335ee|Hitem:54577:0:0:0:0:0:0:0:80|h[Returning Footfalls]|h|r." },
+					[3] = { 2, 1774802520.0, "Iron Man Bonus", 0, { [1] = 3 } },
 				},
 				["Lusiaa"] = {
 					[1] = { 2, 1774802743.81, "2x(-1dkp) za wywalenie sie", 0, { [2] = 2 } },
