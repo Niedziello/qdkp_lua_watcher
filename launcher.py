@@ -96,6 +96,7 @@ class LauncherConfig:
     auto_start_watcher: bool = True
     stop_watcher_after_exit: bool = True
     watch_all_accounts: bool = True
+    minimize_to_tray: bool = True
 
     def to_dict(self):
         return asdict(self)
@@ -124,7 +125,12 @@ def load_launcher_config(path=None):
         if key not in raw:
             continue
         value = raw[key]
-        if key in ("auto_start_watcher", "stop_watcher_after_exit", "watch_all_accounts"):
+        if key in (
+            "auto_start_watcher",
+            "stop_watcher_after_exit",
+            "watch_all_accounts",
+            "minimize_to_tray",
+        ):
             values[key] = bool(value)
         else:
             values[key] = str(value or "").strip()
@@ -607,6 +613,7 @@ class LauncherApp:
         launcher_config=None,
         launcher_config_path=None,
         watcher_config_path=None,
+        tray_factory=None,
     ):
         self.root = root
         self.launcher_config_path = launcher_config_path or get_launcher_config_path()
@@ -628,6 +635,9 @@ class LauncherApp:
         self._exit_grace_deadline = 0.0
         self._lua_cache = ("", [])
         self._closed = False
+        self._tray_factory = tray_factory
+        self._tray = None
+        self._hidden_in_tray = False
 
         initial_lua = self.launcher_config.lua_path or self.watcher_config.lua_path
         if not initial_lua:
@@ -647,6 +657,9 @@ class LauncherApp:
         self.stop_after_exit_var = tk.BooleanVar(
             value=self.launcher_config.stop_watcher_after_exit
         )
+        self.minimize_to_tray_var = tk.BooleanVar(
+            value=self.launcher_config.minimize_to_tray
+        )
         self.wow_status_var = tk.StringVar(value="Not running")
         self.watcher_status_var = tk.StringVar(value="Stopped")
         self.watcher_details_var = tk.StringVar(value="")
@@ -656,6 +669,7 @@ class LauncherApp:
         self._apply_lua_mode()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Unmap>", self._on_window_unmap, add="+")
         self.root.after(150, self._drain_log_queue)
         self.root.after(500, self._poll)
 
@@ -664,8 +678,8 @@ class LauncherApp:
     def _build_ui(self):
         self.root.title("QDKP WoW Launcher")
         self.root.configure(bg=BG)
-        self.root.geometry("880x890")
-        self.root.minsize(820, 830)
+        self.root.geometry("880x920")
+        self.root.minsize(820, 850)
 
         main = tk.Frame(self.root, bg=BG)
         main.pack(fill="both", expand=True)
@@ -756,6 +770,15 @@ class LauncherApp:
             "(gives the final SavedVariables write time to sync)",
             self.stop_after_exit_var,
         ).grid(row=4, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.minimize_to_tray_check = _checkbox(
+            watcher_body,
+            "Minimize to the system tray (keep running in the background)",
+            self.minimize_to_tray_var,
+            command=self._on_minimize_to_tray_toggled,
+        )
+        self.minimize_to_tray_check.grid(
+            row=5, column=0, columnspan=4, sticky="w", pady=(4, 0)
+        )
 
         self.advanced_button = FancyButton(
             watcher_body,
@@ -771,7 +794,7 @@ class LauncherApp:
             radius=8,
             font=FONT_HINT,
         )
-        self.advanced_button.grid(row=5, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        self.advanced_button.grid(row=6, column=0, columnspan=4, sticky="w", pady=(8, 0))
 
         self.advanced_frame = tk.Frame(watcher_body, bg=CARD)
         self.advanced_frame.columnconfigure(1, weight=1)
@@ -1047,7 +1070,7 @@ class LauncherApp:
         self._advanced_visible = not self._advanced_visible
         if self._advanced_visible:
             self.advanced_frame.grid(
-                row=6, column=0, columnspan=4, sticky="ew", pady=(6, 0)
+                row=7, column=0, columnspan=4, sticky="ew", pady=(6, 0)
             )
             self.advanced_button.set_text("Hide advanced \u25b4")
             self.root.update_idletasks()
@@ -1182,6 +1205,7 @@ class LauncherApp:
             auto_start_watcher=bool(self.auto_start_var.get()),
             stop_watcher_after_exit=bool(self.stop_after_exit_var.get()),
             watch_all_accounts=bool(self.watch_all_var.get()),
+            minimize_to_tray=bool(self.minimize_to_tray_var.get()),
         )
         self.launcher_config = config
         try:
@@ -1490,7 +1514,144 @@ class LauncherApp:
         self._update_wow_status()
         self._update_watcher_status()
         self._sync_buttons()
+        self._update_tray_title()
         self.root.after(500, self._poll)
+
+    # ---------- system tray ----------
+
+    def _tray_title(self):
+        title = "QDKP WoW Launcher"
+        if self._watcher_running():
+            title += " \u2014 " + self.watcher_status_var.get()
+        return title
+
+    def _update_tray_title(self):
+        tray = self._tray
+        if tray is None:
+            return
+        set_title = getattr(tray, "set_title", None)
+        if set_title is not None:
+            set_title(self._tray_title())
+
+    def _post_to_ui(self, callback):
+        """Run a tray callback on the Tk thread."""
+        try:
+            self.root.after(0, callback)
+        except (tk.TclError, RuntimeError):
+            pass
+
+    def _resolve_tray_factory(self):
+        if self._tray_factory is not None:
+            return self._tray_factory
+        try:
+            from tray import TrayController
+        except Exception as exc:
+            logger.warning("Tray support is unavailable: %s", exc)
+            return None
+        self._tray_factory = TrayController
+        return self._tray_factory
+
+    def _ensure_tray(self):
+        if self._tray is not None:
+            return True
+        factory = self._resolve_tray_factory()
+        if factory is None:
+            return False
+        try:
+            tray = factory(
+                on_show=lambda: self._post_to_ui(self._show_from_tray),
+                on_launch=lambda: self._post_to_ui(self._launch_from_tray),
+                on_exit=lambda: self._post_to_ui(self._exit_from_tray),
+                icon_path=resource_path("assets", "QDKP_wow_launcher.ico"),
+                title=self._tray_title(),
+            )
+            started = tray.start()
+        except Exception as exc:
+            logger.warning("Could not create the tray icon: %s", exc)
+            return False
+        if not started:
+            return False
+        self._tray = tray
+        return True
+
+    def _stop_tray(self):
+        tray, self._tray = self._tray, None
+        if tray is None:
+            return
+        try:
+            tray.stop()
+        except Exception:
+            pass
+
+    def start_tray_if_enabled(self):
+        if not self.minimize_to_tray_var.get():
+            return False
+        return self._ensure_tray()
+
+    def _on_minimize_to_tray_toggled(self):
+        self._save_launcher_config()
+        if self.minimize_to_tray_var.get():
+            self._ensure_tray()
+        else:
+            self._stop_tray()
+
+    def _on_window_unmap(self, event):
+        if self._closed or self._hidden_in_tray:
+            return
+        if event.widget is not self.root:
+            return
+        try:
+            if self.root.state() != "iconic":
+                return
+        except tk.TclError:
+            return
+        if not self.minimize_to_tray_var.get():
+            return
+        self.root.after_idle(self._hide_to_tray)
+
+    def _hide_to_tray(self):
+        if self._closed or self._hidden_in_tray:
+            return
+        if not self.minimize_to_tray_var.get():
+            return
+        if not self._ensure_tray():
+            logger.warning("Tray icon is not available - keeping a normal taskbar window.")
+            return
+        self._hidden_in_tray = True
+        try:
+            self.root.withdraw()
+        except tk.TclError:
+            self._hidden_in_tray = False
+            return
+        logger.info("Minimized to the tray - the launcher keeps running in the background.")
+        notify = getattr(self._tray, "notify", None)
+        if notify is not None:
+            notify(
+                "The launcher is still running and watching DKP files. "
+                "Click the tray icon to bring the window back.",
+                "QDKP WoW Launcher",
+            )
+
+    def _show_from_tray(self):
+        if self._closed:
+            return
+        self._hidden_in_tray = False
+        try:
+            self.root.deiconify()
+            self.root.state("normal")
+            self.root.lift()
+            self.root.focus_force()
+        except tk.TclError:
+            pass
+        logger.info("Launcher restored from the tray.")
+
+    def _launch_from_tray(self):
+        self._show_from_tray()
+        self._launch()
+
+    def _exit_from_tray(self):
+        self._show_from_tray()
+        self._on_close()
 
     # ---------- shutdown ----------
 
@@ -1507,6 +1668,7 @@ class LauncherApp:
             if not messagebox.askokcancel("Exit", question, parent=self.root):
                 return
             self.core.stop()
+        self._stop_tray()
         self._cancel_exit_grace()
         self._save_launcher_config()
         self._closed = True
@@ -1533,11 +1695,12 @@ def run_launcher(launcher_config_path=None, watcher_config_path=None):
 
     root = tk.Tk()
     _apply_window_icon(root)
-    LauncherApp(
+    app = LauncherApp(
         root,
         launcher_config_path=launcher_config_path,
         watcher_config_path=watcher_config_path,
     )
+    app.start_tray_if_enabled()
     root.mainloop()
     return 0
 
@@ -1552,6 +1715,7 @@ def self_check(launcher_config_path=None, watcher_config_path=None):
             launcher_config_path=launcher_config_path,
             watcher_config_path=watcher_config_path,
         )
+        app._stop_tray()
         app._closed = True
         return 0
     except Exception as exc:  # pragma: no cover - diagnostics only

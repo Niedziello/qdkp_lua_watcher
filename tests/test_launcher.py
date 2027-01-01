@@ -1,12 +1,43 @@
 import json
 import os
 import shutil
+import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import SAMPLE_LUA, make_config
+
+
+class _FakeTray:
+    """Stand-in for tray.TrayController that records what the launcher asks of it."""
+
+    def __init__(self, on_show=None, on_launch=None, on_exit=None, icon_path=None, title=""):
+        self.on_show = on_show
+        self.on_launch = on_launch
+        self.on_exit = on_exit
+        self.icon_path = icon_path
+        self.title = title
+        self.titles = [title]
+        self.notifications = []
+        self.started = False
+        self.stopped = False
+
+    def start(self):
+        self.started = True
+        return True
+
+    def set_title(self, title):
+        self.title = title
+        self.titles.append(title)
+
+    def notify(self, message, title=None):
+        self.notifications.append((message, title))
+
+    def stop(self):
+        self.stopped = True
 
 
 @pytest.fixture(scope="module")
@@ -712,3 +743,183 @@ def test_account_group_aggregates_status(tmp_path, fake_api):
         group.stop()
     assert group.status == "idle"
     assert group.is_running is False
+
+
+# ---------------------------------------------------------------- system tray
+
+
+def _tray_app(tmp_path, monkeypatch, root):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    import launcher
+
+    trays = []
+
+    def factory(**kwargs):
+        tray = _FakeTray(**kwargs)
+        trays.append(tray)
+        return tray
+
+    app = launcher.LauncherApp(
+        root,
+        launcher_config_path=str(tmp_path / "launcher.json"),
+        watcher_config_path=str(tmp_path / "config.json"),
+        tray_factory=factory,
+    )
+    return launcher, app, trays
+
+
+def test_minimize_to_tray_hides_window_and_restores(tmp_path, monkeypatch, tk_root):
+    launcher, app, trays = _tray_app(tmp_path, monkeypatch, tk_root)
+    tk_root.deiconify()
+    tk_root.update()
+    try:
+        assert app.minimize_to_tray_var.get() is True
+        assert app.start_tray_if_enabled() is True
+        assert len(trays) == 1
+        tray = trays[0]
+        assert tray.started is True
+        assert tray.icon_path.endswith("QDKP_wow_launcher.ico")
+
+        app._hide_to_tray()
+        assert app._hidden_in_tray is True
+        assert tk_root.state() == "withdrawn"
+        assert tray.notifications
+
+        tray.on_show()
+        tk_root.update()
+        assert app._hidden_in_tray is False
+        assert tk_root.state() == "normal"
+    finally:
+        app._stop_tray()
+        tk_root.withdraw()
+        _close_app(app, tk_root)
+
+
+def test_unchecking_minimize_to_tray_stops_the_icon(tmp_path, monkeypatch, tk_root):
+    launcher, app, trays = _tray_app(tmp_path, monkeypatch, tk_root)
+    try:
+        app.start_tray_if_enabled()
+        tray = trays[0]
+
+        app.minimize_to_tray_var.set(False)
+        app._on_minimize_to_tray_toggled()
+
+        assert tray.stopped is True
+        assert app._tray is None
+        assert app.start_tray_if_enabled() is False
+
+        app._hide_to_tray()
+        assert app._hidden_in_tray is False
+
+        saved = json.loads((tmp_path / "launcher.json").read_text(encoding="utf-8"))
+        assert saved["minimize_to_tray"] is False
+    finally:
+        tk_root.withdraw()
+        _close_app(app, tk_root)
+
+
+def test_minimizing_the_window_goes_to_tray(tmp_path, monkeypatch, tk_root):
+    launcher, app, trays = _tray_app(tmp_path, monkeypatch, tk_root)
+    try:
+        monkeypatch.setattr(tk_root, "state", lambda *args: "iconic")
+        app._on_window_unmap(SimpleNamespace(widget=tk_root))
+        tk_root.update()
+        assert app._hidden_in_tray is True
+        assert trays and trays[0].started is True
+    finally:
+        app._stop_tray()
+        monkeypatch.undo()
+        tk_root.withdraw()
+        _close_app(app, tk_root)
+
+
+def test_unmap_without_tray_setting_does_nothing(tmp_path, monkeypatch, tk_root):
+    launcher, app, trays = _tray_app(tmp_path, monkeypatch, tk_root)
+    try:
+        app.minimize_to_tray_var.set(False)
+        monkeypatch.setattr(tk_root, "state", lambda *args: "iconic")
+        app._on_window_unmap(SimpleNamespace(widget=tk_root))
+        tk_root.update()
+        assert app._hidden_in_tray is False
+        assert trays == []
+    finally:
+        tk_root.withdraw()
+        _close_app(app, tk_root)
+
+
+def test_tray_menu_callbacks_reach_the_launcher(tmp_path, monkeypatch, tk_root):
+    launcher, app, trays = _tray_app(tmp_path, monkeypatch, tk_root)
+    try:
+        app.start_tray_if_enabled()
+        tray = trays[0]
+        launched = []
+        monkeypatch.setattr(app, "_launch", lambda: launched.append(True))
+
+        tray.on_launch()
+        tk_root.update()
+        assert launched == [True]
+
+        app._update_watcher_status()
+        app._update_tray_title()
+        assert tray.titles[-1] == "QDKP WoW Launcher"
+    finally:
+        app._stop_tray()
+        tk_root.withdraw()
+        _close_app(app, tk_root)
+
+
+def test_tray_title_follows_the_watcher_status(tmp_path, monkeypatch, tk_root):
+    launcher, app, trays = _tray_app(tmp_path, monkeypatch, tk_root)
+    try:
+        app.start_tray_if_enabled()
+        tray = trays[0]
+        monkeypatch.setattr(app, "_watcher_running", lambda: True)
+        app.watcher_status_var.set("Watching (2 accounts)")
+        app._update_tray_title()
+        assert tray.titles[-1] == "QDKP WoW Launcher \u2014 Watching (2 accounts)"
+    finally:
+        app._stop_tray()
+        tk_root.withdraw()
+        _close_app(app, tk_root)
+
+
+def test_launcher_config_keeps_minimize_to_tray_flag(tmp_path):
+    import launcher
+
+    default = launcher.LauncherConfig()
+    assert default.minimize_to_tray is True
+    assert default.to_dict()["minimize_to_tray"] is True
+
+    path = tmp_path / "launcher.json"
+    launcher.save_launcher_config(
+        launcher.LauncherConfig(minimize_to_tray=False), str(path)
+    )
+    assert launcher.load_launcher_config(str(path)).minimize_to_tray is False
+
+
+def test_tray_controller_degrades_without_pystray(monkeypatch):
+    import tray
+
+    monkeypatch.setitem(sys.modules, "pystray", None)
+    controller = tray.TrayController(on_show=lambda: None)
+    assert controller.start() is False
+    assert controller.started is False
+    controller.set_title("ignored")
+    controller.notify("ignored")
+    controller.stop()
+
+
+def test_tray_controller_loads_the_launcher_icon(monkeypatch):
+    import tray
+
+    icon_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "assets",
+        "QDKP_wow_launcher.ico",
+    )
+    if not os.path.isfile(icon_path):
+        pytest.skip("launcher icon not generated")
+    pytest.importorskip("PIL")
+    image = tray._load_icon_image(icon_path)
+    assert image.mode == "RGBA"
+    assert max(image.size) <= tray.ICON_SIZE

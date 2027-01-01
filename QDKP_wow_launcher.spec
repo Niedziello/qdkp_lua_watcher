@@ -2,7 +2,14 @@
 import os
 
 import lupa
-from PyInstaller.utils.hooks import collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_dynamic_libs, collect_submodules
+
+# pystray and PIL are imported lazily by tray.py (system tray icon).
+hiddenimports = collect_submodules("pystray") + ["PIL.Image", "PIL.ImageDraw"]
+
+# Pillow references numpy only in optional array helpers; excluding it keeps the
+# exe small (numpy + its MKL runtime would add ~190 MB).
+excludes = ["numpy", "scipy", "matplotlib", "pandas"]
 
 # lupa loads its Lua runtime modules dynamically (lua54.cpXY-win_amd64.pyd)
 # via os.listdir(package_dir), so copy the package .pyd files next to it.
@@ -23,11 +30,11 @@ a = Analysis(
     pathex=[],
     binaries=binaries,
     datas=datas,
-    hiddenimports=[],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=excludes,
     noarchive=False,
 )
 

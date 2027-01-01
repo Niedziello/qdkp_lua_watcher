@@ -44,6 +44,7 @@ Behaviour of the launcher:
 - In watch-all mode one watcher runs per account: each account keeps its own state file (`watcher_<id>__<account>.json`) and sends its own `account` in the payload, so accounts never mix baselines, loot history or retry queues. The status panel lists each account (`NDZL: Watching   Altbank: Watching`).
 - `Start the watcher automatically when WoW launches` (default on) starts the watcher together with the game; **Start watcher** / **Stop watcher** control it manually.
 - `Stop the watcher 30 s after WoW exits` (default on) keeps the watcher alive briefly after the game closes, so the final SavedVariables write at logout is still synced.
+- `Minimize to the system tray` (default on): minimizing the window hides it and keeps the launcher (and its watchers) running in the notification area. The tray icon's menu offers **Show launcher**, **Launch WoW** and **Exit**; a left click restores the window, and the tooltip shows the current watcher status. Uncheck the box to keep the classic taskbar behaviour (no tray icon). Needs `pystray` + `pillow` (see `requirements.txt`); without them the launcher simply falls back to a normal window.
 - Launcher settings are stored in `%APPDATA%\QDKP_lua_watcher\launcher.json` (`--config <path>` overrides it, `--watcher-config <path>` points to another watcher `config.json`).
 - `QDKP_wow_launcher.exe --self-check` builds the window and exits – used by the release workflow as a smoke test.
 
