@@ -20,7 +20,7 @@ import tkinter as tk
 from dataclasses import asdict, dataclass, fields, replace
 from tkinter import filedialog, messagebox
 
-from account_watcher import AccountWatcherGroup, account_from_lua_path
+from account_watcher import ACTIVE_STATUSES, AccountWatcherGroup, account_from_lua_path
 from config import get_app_data_dir, get_config_path, load_config, save_config
 from core import WatcherCore
 from ui import QueueLogHandler
@@ -70,6 +70,8 @@ WATCHER_STATUS_TEXT = {
     "waiting for file": "Waiting for file...",
     "retrying": "Retrying send...",
     "error": "Error",
+    "partial": "Partial",
+    "no data": "No QDKP data",
 }
 
 WATCHER_STATUS_COLOR = {
@@ -78,6 +80,8 @@ WATCHER_STATUS_COLOR = {
     "waiting for file": AMBER,
     "retrying": AMBER,
     "error": RED,
+    "partial": AMBER,
+    "no data": AMBER,
 }
 
 
@@ -1434,7 +1438,14 @@ class LauncherApp:
             members = core.member_statuses() if hasattr(core, "member_statuses") else []
             label = WATCHER_STATUS_TEXT.get(status, status)
             if len(members) > 1:
-                label += f" ({len(members)} accounts)"
+                active = sum(
+                    1 for _account, member_status in members
+                    if member_status in ACTIVE_STATUSES
+                )
+                if 0 < active < len(members):
+                    label += f" ({active} of {len(members)} accounts)"
+                else:
+                    label += f" ({len(members)} accounts)"
             self.watcher_status_var.set(label)
             self.watcher_light.set_color(
                 WATCHER_STATUS_COLOR.get(status, AMBER), pulse=status == "watching"
@@ -1446,6 +1457,11 @@ class LauncherApp:
                         f"{account}: {WATCHER_STATUS_TEXT.get(member_status, member_status)}"
                         for account, member_status in members
                     )
+                )
+            skipped = getattr(core, "skipped_accounts", None) or []
+            if skipped:
+                parts.append(
+                    "Skipped (no QDKP data for this guild): " + ", ".join(skipped)
                 )
             if core.last_file_change:
                 parts.append(f"Last file change: {core.last_file_change}")

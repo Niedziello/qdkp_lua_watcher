@@ -17,6 +17,28 @@ logger = logging.getLogger("qdkp_watcher.accounts")
 # Highest priority first - a group reports the "worst" member status.
 STATUS_ORDER = ("error", "retrying", "watching", "waiting for file", "idle")
 
+# Member statuses that mean "this account is actually being watched".
+ACTIVE_STATUSES = ("retrying", "watching", "waiting for file")
+
+# An account may legitimately have no data for the configured guild (or no
+# QDKP_V2.lua at all). That is a warning, not a watcher failure.
+SKIPPED_STATUS = "no data"
+PARTIAL_STATUS = "partial"
+
+_SKIPPABLE_MARKERS = (
+    "not found in qdkp2_data",
+    "lua file not found",
+    "file not found",
+)
+
+
+def is_skippable_error(message):
+    """True when the error just means this account has no QDKP data for the guild."""
+    if not message:
+        return False
+    text = str(message).lower()
+    return any(marker in text for marker in _SKIPPABLE_MARKERS)
+
 
 def account_from_lua_path(lua_path):
     """Extract the account folder name from ...\\WTF\\Account\\<account>\\..."""
@@ -85,8 +107,22 @@ class AccountWatcherGroup:
     def members(self):
         return list(self._members)
 
+    def _member_status(self, core):
+        """Core status, with "no QDKP data" errors reported as a skipped account."""
+        if core.status == "error" and is_skippable_error(core.last_error):
+            return SKIPPED_STATUS
+        return core.status
+
     def member_statuses(self):
-        return [(label, core.status) for label, core in self._members]
+        return [(label, self._member_status(core)) for label, core in self._members]
+
+    @property
+    def skipped_accounts(self):
+        return [
+            label
+            for label, core in self._members
+            if self._member_status(core) == SKIPPED_STATUS
+        ]
 
     @property
     def is_running(self):
@@ -108,10 +144,18 @@ class AccountWatcherGroup:
 
     @property
     def status(self):
-        statuses = {core.status for _, core in self._members}
-        for candidate in STATUS_ORDER:
+        """Aggregate status: "partial" when some accounts fail but others work."""
+        statuses = [self._member_status(core) for _, core in self._members]
+        if not statuses:
+            return "idle"
+        has_active = any(status in ACTIVE_STATUSES for status in statuses)
+        if "error" in statuses:
+            return PARTIAL_STATUS if has_active else "error"
+        for candidate in ("retrying", "watching", "waiting for file"):
             if candidate in statuses:
                 return candidate
+        if SKIPPED_STATUS in statuses:
+            return SKIPPED_STATUS
         return "idle"
 
     def _latest(self, attribute):
@@ -132,9 +176,10 @@ class AccountWatcherGroup:
 
     @property
     def last_error(self):
+        """Real errors only - accounts without QDKP data are skipped, not failed."""
         errors = []
         for label, core in self._members:
-            if not core.last_error:
+            if self._member_status(core) != "error" or not core.last_error:
                 continue
             text = core.last_error if len(self._members) == 1 else f"{label}: {core.last_error}"
             if text not in errors:

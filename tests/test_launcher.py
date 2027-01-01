@@ -142,7 +142,8 @@ def test_watcher_status_mappings_cover_core_statuses():
     from launcher import WATCHER_STATUS_COLOR, WATCHER_STATUS_TEXT
 
     source = inspect.getsource(WatcherCore)
-    for status in WATCHER_STATUS_TEXT:
+    core_statuses = set(WATCHER_STATUS_TEXT) - {"partial", "no data"}
+    for status in core_statuses:
         if status == "idle":
             continue
         assert status in source
@@ -449,6 +450,216 @@ def test_launch_watches_every_account_file(tmp_path, monkeypatch, tk_root):
         app._stop_watcher()
         assert app._watcher_running() is False
     finally:
+        _close_app(app, tk_root)
+
+
+def _write_guild_lua(path, guild_key):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        'QDKP2_Data = {\n'
+        '  ["StoreVers"] = 20550,\n'
+        f'  ["{guild_key}"] = {{ ["note"] = {{ ["Drwal"] = {{ 300, 170, 12.5 }} }}, ["log"] = {{}} }},\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    return path
+
+
+def _group_for(tmp_path, guild, lua_paths, fake_api):
+    from account_watcher import AccountWatcherGroup
+    from core import WatcherCore
+
+    config = make_config(
+        tmp_path,
+        lua_path="",
+        account="",
+        server="Icecrown",
+        guild=guild,
+        state_file=str(tmp_path / "state" / "watcher_host.json"),
+        log_file=str(tmp_path / "watcher.log"),
+        debounce_seconds=0.05,
+        poll_interval_seconds=0.05,
+    )
+    return AccountWatcherGroup(
+        config,
+        [str(path) for path in lua_paths],
+        core_factory=lambda cfg: WatcherCore(cfg, api_client=fake_api),
+    )
+
+
+def _wait_until(predicate, timeout=5.0):
+    """Poll ``predicate`` until it is true or the timeout expires."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return bool(predicate())
+
+
+def test_group_with_other_guild_accounts_stays_green(tmp_path, fake_api):
+    files = [
+        _write_guild_lua(
+            tmp_path / "WTF" / "Account" / account / "SavedVariables" / "QDKP_V2.lua",
+            guild_key,
+        )
+        for account, guild_key in (
+            ("NDZL", "Icecrown-Wyszczekani"),
+            ("Alt", "Icecrown-Wanna Head"),
+            ("Bank", "Icecrown-Other"),
+        )
+    ]
+    group = _group_for(tmp_path, "Wyszczekani", files, fake_api)
+
+    group.start()
+    try:
+        assert _wait_until(
+            lambda: dict(group.member_statuses())
+            == {"NDZL": "watching", "Alt": "no data", "Bank": "no data"}
+        )
+        assert group.status == "watching"
+        assert group.skipped_accounts == ["Alt", "Bank"]
+        assert group.last_error is None
+    finally:
+        group.stop()
+
+
+def test_group_with_only_other_guild_accounts_is_no_data(tmp_path, fake_api):
+    files = [
+        _write_guild_lua(
+            tmp_path / "WTF" / "Account" / account / "SavedVariables" / "QDKP_V2.lua",
+            "Icecrown-Other",
+        )
+        for account in ("Alt", "Bank")
+    ]
+    group = _group_for(tmp_path, "Wyszczekani", files, fake_api)
+
+    group.start()
+    try:
+        assert _wait_until(lambda: group.status == "no data")
+        assert group.skipped_accounts == ["Alt", "Bank"]
+        assert group.last_error is None
+    finally:
+        group.stop()
+
+
+def test_group_reports_partial_when_one_account_errors(tmp_path, fake_api, monkeypatch):
+    from core import WatcherCore
+
+    files = [
+        _write_guild_lua(
+            tmp_path / "WTF" / "Account" / account / "SavedVariables" / "QDKP_V2.lua",
+            "Icecrown-Wyszczekani",
+        )
+        for account in ("Alt", "NDZL")
+    ]
+    group = _group_for(tmp_path, "Wyszczekani", files, fake_api)
+
+    real_run_once = WatcherCore.run_once
+
+    def flaky_run_once(self, *args, **kwargs):
+        if self.config.account == "Alt":
+            self.last_error = "Cannot read Lua file: access denied"
+            return {"status": "error", "message": self.last_error}
+        return real_run_once(self, *args, **kwargs)
+
+    monkeypatch.setattr(WatcherCore, "run_once", flaky_run_once)
+
+    group.start()
+    try:
+        assert _wait_until(lambda: group.status == "partial")
+        assert group.skipped_accounts == []
+        assert "Alt: Cannot read Lua file" in (group.last_error or "")
+    finally:
+        group.stop()
+
+
+def test_group_reports_error_when_no_account_works(tmp_path, fake_api, monkeypatch):
+    from core import WatcherCore
+
+    files = [
+        _write_guild_lua(
+            tmp_path / "WTF" / "Account" / account / "SavedVariables" / "QDKP_V2.lua",
+            "Icecrown-Wyszczekani",
+        )
+        for account in ("Alt", "NDZL")
+    ]
+    group = _group_for(tmp_path, "Wyszczekani", files, fake_api)
+
+    def failing_run_once(self, *args, **kwargs):
+        self.last_error = "Cannot read Lua file: access denied"
+        return {"status": "error", "message": self.last_error}
+
+    monkeypatch.setattr(WatcherCore, "run_once", failing_run_once)
+
+    group.start()
+    try:
+        assert _wait_until(lambda: group.status == "error")
+        assert group.skipped_accounts == []
+    finally:
+        group.stop()
+
+
+def test_launcher_shows_green_with_skipped_accounts(tmp_path, monkeypatch, tk_root):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    import config as config_module
+    import launcher
+
+    retail = tmp_path / "World of Warcraft" / "_retail_"
+    retail.mkdir(parents=True)
+    wow_exe = retail / "Wow.exe"
+    wow_exe.write_bytes(b"")
+    for account, guild_key in (
+        ("NDZL", "Icecrown-Wyszczekani"),
+        ("Alt", "Icecrown-Other"),
+    ):
+        _write_guild_lua(
+            retail / "WTF" / "Account" / account / "SavedVariables" / "QDKP_V2.lua",
+            guild_key,
+        )
+
+    watcher_config = make_config(
+        tmp_path,
+        lua_path="",
+        account="",
+        server="Icecrown",
+        guild="Wyszczekani",
+        api_url="http://127.0.0.1:9",
+        api_token="secret-token",
+        state_file=str(tmp_path / "state" / "watcher_host.json"),
+        log_file=str(tmp_path / "logs" / "watcher.log"),
+        debounce_seconds=0.05,
+        poll_interval_seconds=0.05,
+    )
+    watcher_config_path = tmp_path / "config.json"
+    config_module.save_config(watcher_config, str(watcher_config_path))
+
+    app = launcher.LauncherApp(
+        tk_root,
+        launcher_config_path=str(tmp_path / "launcher.json"),
+        watcher_config_path=str(watcher_config_path),
+    )
+    try:
+        app.wow_path_var.set(str(wow_exe))
+        app._autofill_lua_from_wow()
+        assert app._start_watcher() == []
+        assert _wait_until(
+            lambda: app.core.status == "watching"
+            and app.core.skipped_accounts == ["Alt"]
+        )
+
+        app._poll()
+        assert app.watcher_status_var.get() == "Watching (1 of 2 accounts)"
+        assert app.watcher_details_var.get().count("No QDKP data") >= 1
+        details = app.watcher_details_var.get()
+        assert "Alt: No QDKP data" in details
+        assert "NDZL: Watching" in details
+        assert "Skipped (no QDKP data for this guild): Alt" in details
+        assert "Error:" not in details
+        assert launcher.WATCHER_STATUS_COLOR["watching"] == launcher.GREEN
+        assert launcher.WATCHER_STATUS_COLOR[app.core.status] == launcher.GREEN
+    finally:
+        app._stop_watcher()
         _close_app(app, tk_root)
 
 
